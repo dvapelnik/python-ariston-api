@@ -684,6 +684,27 @@ class MenuItemNames(IntEnum):
     HP_OUTSIDE_AIR_TEMP = 341
     HP_WATER_FLOW_TEMP = 348
     CH_FLOW_TEMP_SYSTEM = 349
+    # Heat pump systems without an EM20 energy manager (hpSys, not hasEm20)
+    HP_SYS_MODE = 60
+    HP_SYS_DHW_STORAGE_TEMP = 67
+    HP_SYS_BACKUP_RESISTANCE_1 = 68
+    HP_SYS_BACKUP_RESISTANCE_2 = 69
+    HP_SYS_BACKUP_RESISTANCE_3 = 70
+    HP_SYS_OUTSIDE_AIR_TEMP = 71
+    HP_SYS_RUNNING_HOURS = 253
+    HP_SYS_ON_CYCLES = 254
+    HP_SYS_RESISTANCE_1_RUNNING_HOURS = 255
+    HP_SYS_RESISTANCE_2_RUNNING_HOURS = 256
+    HP_SYS_RESISTANCE_3_RUNNING_HOURS = 257
+    HP_SYS_RESISTANCE_1_ON_CYCLES = 258
+    HP_SYS_DEFROST_HOURS = 259
+    HP_SYS_COOLING_RUNNING_HOURS = 260
+    HP_SYS_HEATING_RUNNING_HOURS = 261
+    HP_SYS_DHW_RUNNING_HOURS = 262
+    HP_SYS_CH_FLOW_SETPOINT_TEMP = 263
+    HP_SYS_CH_FLOW_TEMP = 264
+    HP_SYS_CH_RETURN_TEMP = 265
+    HP_SYS_COMPRESSOR_FREQUENCY = 266
 
     @classmethod
     def values(cls) -> str:
@@ -706,3 +727,67 @@ class MenuItemNames(IntEnum):
             (cls.CH_BACKUP_RESISTANCE_1, cls.HP_MODE, cls.HP_OUTSIDE_AIR_TEMP),
             (cls.DHW_FLOW_RATE,),
         )
+
+    @classmethod
+    def hp_sys_groups(cls) -> tuple[tuple["MenuItemNames", ...], ...]:
+        """Return small groups of optional menu items for heat pumps without EM20."""
+        return (
+            (cls.HP_SYS_MODE, cls.HP_SYS_OUTSIDE_AIR_TEMP),
+            (
+                cls.HP_SYS_CH_FLOW_TEMP,
+                cls.HP_SYS_CH_RETURN_TEMP,
+                cls.HP_SYS_CH_FLOW_SETPOINT_TEMP,
+                cls.HP_SYS_COMPRESSOR_FREQUENCY,
+            ),
+            (
+                cls.HP_SYS_DHW_STORAGE_TEMP,
+                cls.HP_SYS_BACKUP_RESISTANCE_1,
+                cls.HP_SYS_BACKUP_RESISTANCE_2,
+                cls.HP_SYS_BACKUP_RESISTANCE_3,
+            ),
+            (
+                cls.HP_SYS_RUNNING_HOURS,
+                cls.HP_SYS_ON_CYCLES,
+                cls.HP_SYS_DEFROST_HOURS,
+                cls.HP_SYS_COOLING_RUNNING_HOURS,
+                cls.HP_SYS_HEATING_RUNNING_HOURS,
+                cls.HP_SYS_DHW_RUNNING_HOURS,
+            ),
+            (
+                cls.HP_SYS_RESISTANCE_1_RUNNING_HOURS,
+                cls.HP_SYS_RESISTANCE_2_RUNNING_HOURS,
+                cls.HP_SYS_RESISTANCE_3_RUNNING_HOURS,
+                cls.HP_SYS_RESISTANCE_1_ON_CYCLES,
+            ),
+        )
+
+    @classmethod
+    def optional_groups(
+        cls, family: "MenuItemFamily"
+    ) -> tuple[tuple["MenuItemNames", ...], ...]:
+        """Return the optional menu item groups of a menu item family."""
+        if family is MenuItemFamily.HP_SYS:
+            return cls.hp_sys_groups()
+        return cls.hybrid_groups()
+
+
+@unique
+class MenuItemFamily(StrEnum):
+    """Menu item id families. The gateway uses different ids per system generation."""
+
+    DEFAULT = "default"  # boiler ids and the EM20 heat pump / hybrid ids
+    HP_SYS = "hp_sys"  # heat pump systems without an EM20 energy manager
+
+
+# The ids that replace the default ids in a menu item family.
+# Key: the default id (also used as the logical name). Value: the id in that family.
+MENU_ITEM_FAMILY_IDS: Final[dict[MenuItemFamily, dict[MenuItemNames, MenuItemNames]]] = {
+    MenuItemFamily.HP_SYS: {
+        MenuItemNames.CH_RETURN_TEMP: MenuItemNames.HP_SYS_CH_RETURN_TEMP,
+        MenuItemNames.CH_BACKUP_RESISTANCE_1: MenuItemNames.HP_SYS_BACKUP_RESISTANCE_1,
+        MenuItemNames.HP_MODE: MenuItemNames.HP_SYS_MODE,
+        MenuItemNames.HP_OUTSIDE_AIR_TEMP: MenuItemNames.HP_SYS_OUTSIDE_AIR_TEMP,
+        MenuItemNames.HP_WATER_FLOW_TEMP: MenuItemNames.HP_SYS_CH_FLOW_TEMP,
+        MenuItemNames.CH_FLOW_TEMP_SYSTEM: MenuItemNames.HP_SYS_CH_FLOW_TEMP,
+    },
+}

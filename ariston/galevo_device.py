@@ -25,6 +25,8 @@ from .const import (
     ThermostatProperties,
     ZoneAttribute,
     ZoneMode,
+    MENU_ITEM_FAMILY_IDS,
+    MenuItemFamily,
     MenuItemNames,
 )
 from .device import AristonDevice
@@ -32,6 +34,8 @@ from .device import AristonDevice
 _LOGGER = logging.getLogger(__name__)
 _MENU_ITEM_UNAVAILABLE_VALUES = frozenset({3276.0, 3276.7, -3276.8, -3277.0})
 _CH_RETURN_TEMP_UNAVAILABLE_VALUES = _MENU_ITEM_UNAVAILABLE_VALUES | {0.0}
+# The gateway reports running hours and on-cycles in units of ten.
+_MENU_ITEM_COUNTER_SCALE = 10
 
 
 class AristonGalevoDevice(AristonDevice):
@@ -98,6 +102,11 @@ class AristonGalevoDevice(AristonDevice):
             MenuItemNames.HP_MODE,
             MenuItemNames.HP_OUTSIDE_AIR_TEMP,
             MenuItemNames.HP_WATER_FLOW_TEMP,
+            *(
+                item
+                for group in MenuItemNames.hp_sys_groups()
+                for item in group
+            ),
         ):
             self.custom_features[str(menu_item.value)] = (
                 self.get_menu_item_value(menu_item.value) is not None
@@ -121,6 +130,40 @@ class AristonGalevoDevice(AristonDevice):
             or self.features.get(DeviceFeatures.HP_SYS) is True
         )
 
+    @property
+    def menu_item_family(self) -> MenuItemFamily:
+        """Return the menu item id family of this system.
+
+        A heat pump that explicitly reports no EM20 energy manager uses its own
+        ids. Every other system keeps the default ids.
+        """
+        if (
+            self.features.get(DeviceFeatures.HP_SYS) is True
+            and self.features.get(DeviceFeatures.HYBRID_SYS) is not True
+            and self.features.get(DeviceFeatures.HAS_EM20) is False
+        ):
+            return MenuItemFamily.HP_SYS
+        return MenuItemFamily.DEFAULT
+
+    def _menu_items_request_kwargs(self) -> dict[str, Any]:
+        """Return the menu-item request options for this system."""
+        include_hybrid_items = self._should_include_hybrid_menu_items()
+        kwargs: dict[str, Any] = {"include_hybrid_items": include_hybrid_items}
+        family = self.menu_item_family
+        if include_hybrid_items and family is not MenuItemFamily.DEFAULT:
+            kwargs["optional_groups"] = MenuItemNames.optional_groups(family)
+        return kwargs
+
+    def _resolve_menu_item_id(self, menu_item_id: int) -> int:
+        """Translate a default menu item id to the id of this system's family."""
+        family_ids = MENU_ITEM_FAMILY_IDS.get(self.menu_item_family)
+        if not family_ids:
+            return menu_item_id
+        try:
+            return family_ids.get(MenuItemNames(menu_item_id), menu_item_id)
+        except ValueError:
+            return menu_item_id
+
     def update_state(self) -> None:
         """Update the device states from the cloud"""
         if len(self.features) == 0:
@@ -134,8 +177,7 @@ class AristonGalevoDevice(AristonDevice):
         )
         try:
             self.menu_items = self.api.get_menu_items(
-                self.gw,
-                include_hybrid_items=self._should_include_hybrid_menu_items(),
+                self.gw, **self._menu_items_request_kwargs()
             )
         except ConnectionException as error:
             if not self._should_retain_menu_items_after_error(error):
@@ -154,19 +196,15 @@ class AristonGalevoDevice(AristonDevice):
                 self.language_tag,
                 self.umsys,
             ),
-            self._async_get_menu_items(
-                include_hybrid_items=self._should_include_hybrid_menu_items()
-            ),
+            self._async_get_menu_items(),
         )
         self._update_state()
 
-    async def _async_get_menu_items(
-        self, include_hybrid_items: bool = False
-    ) -> list[dict[str, Any]]:
+    async def _async_get_menu_items(self) -> list[dict[str, Any]]:
         """Get menu items while retaining the last values for server errors."""
         try:
             return await self.api.async_get_menu_items(
-                self.gw, include_hybrid_items=include_hybrid_items
+                self.gw, **self._menu_items_request_kwargs()
             )
         except ConnectionException as error:
             if not self._should_retain_menu_items_after_error(error):
@@ -225,6 +263,9 @@ class AristonGalevoDevice(AristonDevice):
             return self._get_item_by_id(
                 DeviceProperties.DHW_STORAGE_TEMPERATURE, PropertyType.VALUE
             )
+        storage_temp = self.hp_dhw_storage_temp_value
+        if storage_temp is not None:
+            return storage_temp
         return self._get_item_by_id(DeviceProperties.DHW_TEMP, PropertyType.VALUE)
 
     @property
@@ -598,8 +639,7 @@ class AristonGalevoDevice(AristonDevice):
     @property
     def ch_backup_resistance_1_value(self) -> Optional[bool]:
         """Get CH backup resistance 1 state"""
-        value = self.get_menu_item_value(MenuItemNames.CH_BACKUP_RESISTANCE_1.value)
-        return bool(value) if value is not None else None
+        return self._get_menu_item_bool(MenuItemNames.CH_BACKUP_RESISTANCE_1)
 
     @property
     def hp_mode_value(self) -> Optional[str]:
@@ -648,6 +688,131 @@ class AristonGalevoDevice(AristonDevice):
     def hp_water_flow_temp_unit(self) -> Any:
         """Get heat pump water flow temp unit"""
         return self.get_menu_item_unit(MenuItemNames.HP_WATER_FLOW_TEMP.value)
+
+    @property
+    def hp_dhw_storage_temp_value(self) -> Any:
+        """Get heat pump DHW storage temperature value"""
+        return self.get_menu_item_value(MenuItemNames.HP_SYS_DHW_STORAGE_TEMP.value)
+
+    @property
+    def hp_dhw_storage_temp_unit(self) -> Any:
+        """Get heat pump DHW storage temperature unit"""
+        return self.get_menu_item_unit(MenuItemNames.HP_SYS_DHW_STORAGE_TEMP.value)
+
+    @property
+    def hp_ch_flow_setpoint_temp_value(self) -> Any:
+        """Get heat pump CH flow setpoint temperature value"""
+        return self.get_menu_item_value(
+            MenuItemNames.HP_SYS_CH_FLOW_SETPOINT_TEMP.value
+        )
+
+    @property
+    def hp_ch_flow_setpoint_temp_unit(self) -> Any:
+        """Get heat pump CH flow setpoint temperature unit"""
+        return self.get_menu_item_unit(
+            MenuItemNames.HP_SYS_CH_FLOW_SETPOINT_TEMP.value
+        )
+
+    @property
+    def hp_compressor_frequency_value(self) -> Any:
+        """Get heat pump actual compressor frequency value"""
+        return self.get_menu_item_value(
+            MenuItemNames.HP_SYS_COMPRESSOR_FREQUENCY.value
+        )
+
+    @property
+    def hp_compressor_frequency_unit(self) -> Any:
+        """Get heat pump actual compressor frequency unit"""
+        return self.get_menu_item_unit(
+            MenuItemNames.HP_SYS_COMPRESSOR_FREQUENCY.value
+        )
+
+    @property
+    def ch_backup_resistance_2_value(self) -> Optional[bool]:
+        """Get CH backup resistance 2 state"""
+        return self._get_menu_item_bool(MenuItemNames.HP_SYS_BACKUP_RESISTANCE_2)
+
+    @property
+    def ch_backup_resistance_3_value(self) -> Optional[bool]:
+        """Get CH backup resistance 3 state"""
+        return self._get_menu_item_bool(MenuItemNames.HP_SYS_BACKUP_RESISTANCE_3)
+
+    @property
+    def hp_running_hours_value(self) -> Optional[int]:
+        """Get heat pump running hours"""
+        return self._get_menu_item_counter(MenuItemNames.HP_SYS_RUNNING_HOURS)
+
+    @property
+    def hp_on_cycles_value(self) -> Optional[int]:
+        """Get heat pump on-cycles"""
+        return self._get_menu_item_counter(MenuItemNames.HP_SYS_ON_CYCLES)
+
+    @property
+    def hp_defrost_hours_value(self) -> Optional[int]:
+        """Get heat pump defrost hours"""
+        return self._get_menu_item_counter(MenuItemNames.HP_SYS_DEFROST_HOURS)
+
+    @property
+    def hp_cooling_running_hours_value(self) -> Optional[int]:
+        """Get heat pump cooling running hours"""
+        return self._get_menu_item_counter(
+            MenuItemNames.HP_SYS_COOLING_RUNNING_HOURS
+        )
+
+    @property
+    def hp_heating_running_hours_value(self) -> Optional[int]:
+        """Get heat pump heating running hours"""
+        return self._get_menu_item_counter(
+            MenuItemNames.HP_SYS_HEATING_RUNNING_HOURS
+        )
+
+    @property
+    def hp_dhw_running_hours_value(self) -> Optional[int]:
+        """Get heat pump DHW running hours"""
+        return self._get_menu_item_counter(MenuItemNames.HP_SYS_DHW_RUNNING_HOURS)
+
+    @property
+    def ch_backup_resistance_1_running_hours_value(self) -> Optional[int]:
+        """Get CH backup resistance 1 running hours"""
+        return self._get_menu_item_counter(
+            MenuItemNames.HP_SYS_RESISTANCE_1_RUNNING_HOURS
+        )
+
+    @property
+    def ch_backup_resistance_2_running_hours_value(self) -> Optional[int]:
+        """Get CH backup resistance 2 running hours"""
+        return self._get_menu_item_counter(
+            MenuItemNames.HP_SYS_RESISTANCE_2_RUNNING_HOURS
+        )
+
+    @property
+    def ch_backup_resistance_3_running_hours_value(self) -> Optional[int]:
+        """Get CH backup resistance 3 running hours"""
+        return self._get_menu_item_counter(
+            MenuItemNames.HP_SYS_RESISTANCE_3_RUNNING_HOURS
+        )
+
+    @property
+    def ch_backup_resistance_1_on_cycles_value(self) -> Optional[int]:
+        """Get CH backup resistance 1 on-cycles"""
+        return self._get_menu_item_counter(
+            MenuItemNames.HP_SYS_RESISTANCE_1_ON_CYCLES
+        )
+
+    def _get_menu_item_bool(self, menu_item: MenuItemNames) -> Optional[bool]:
+        """Return an on/off menu item as a boolean."""
+        value = self.get_menu_item_value(menu_item.value)
+        return bool(value) if value is not None else None
+
+    def _get_menu_item_counter(self, menu_item: MenuItemNames) -> Optional[int]:
+        """Return a running-hours or on-cycles menu item in whole units."""
+        value = self.get_menu_item_value(menu_item.value)
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            return int(round(float(value) * _MENU_ITEM_COUNTER_SCALE))
+        except (TypeError, ValueError):
+            return None
 
     def get_menu_item_value(self, menu_item_id: int) -> Any:
         """Return a value, treating the gateway's unavailable marker as empty."""
@@ -798,15 +963,21 @@ class AristonGalevoDevice(AristonDevice):
         )
 
     def _get_menu_item(self, menu_item_id: int) -> Optional[dict[str, Any]]:
-        """Get raw menu item dict by ID"""
-        return next(
-            (
-                item
-                for item in self.menu_items
-                if item.get("id") == menu_item_id
-            ),
-            None,
-        )
+        """Get raw menu item dict by its id in this system's family, else by ID"""
+        for candidate_id in dict.fromkeys(
+            (self._resolve_menu_item_id(menu_item_id), menu_item_id)
+        ):
+            item = next(
+                (
+                    item
+                    for item in self.menu_items
+                    if item.get("id") == candidate_id
+                ),
+                None,
+            )
+            if item is not None:
+                return item
+        return None
 
     @staticmethod
     def _is_menu_item_available(item: Optional[dict[str, Any]]) -> bool:

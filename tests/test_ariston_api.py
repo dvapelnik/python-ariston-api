@@ -13,6 +13,7 @@ from ariston.const import (
     DeviceFeatures,
     EvoPlantMode,
     LydosPlantMode,
+    MenuItemNames,
     NuosSplitOperativeMode,
     PlantData,
     ZoneAttribute,
@@ -457,6 +458,118 @@ class AristonAPIRequestTests(unittest.TestCase):
                 "337,340,341",
                 "127",
             ],
+        )
+
+    def test_menu_items_fetch_explicit_optional_groups_and_cache_them(self):
+        groups = MenuItemNames.hp_sys_groups()
+        expected_ids = [124, 119] + [item.value for group in groups for item in group]
+        group_queries = [
+            ",".join(str(item.value) for item in group) for group in groups
+        ]
+        combined_query = ",".join(str(item_id) for item_id in expected_ids)
+
+        def answer(path):
+            return [
+                {"id": int(item_id)}
+                for item_id in path.split("menuItems=", 1)[1].split(",")
+            ]
+
+        api = AristonAPI("user", "password", api_url="https://example.test/api/")
+        requests = []
+
+        def get(path):
+            requests.append(path.split("menuItems=", 1)[1])
+            return answer(path)
+
+        with patch.object(api, "_get", side_effect=get):
+            items = api.get_menu_items("gw-1", optional_groups=groups)
+            cached_items = api.get_menu_items(
+                "gw-1", include_hybrid_items=True, optional_groups=groups
+            )
+            core_items = api.get_menu_items("gw-1", optional_groups=())
+
+        self.assertEqual([item["id"] for item in items], expected_ids)
+        self.assertEqual([item["id"] for item in cached_items], expected_ids)
+        self.assertEqual([item["id"] for item in core_items], [124, 119])
+        self.assertEqual(
+            requests, ["124,119", *group_queries, combined_query, "124,119"]
+        )
+
+        api = AristonAPI("user", "password", api_url="https://example.test/api/")
+        async_requests = []
+
+        async def async_get(path):
+            async_requests.append(path.split("menuItems=", 1)[1])
+            return answer(path)
+
+        async def exercise():
+            with patch.object(api, "_async_get", new=AsyncMock(side_effect=async_get)):
+                return await api.async_get_menu_items("gw-1", optional_groups=groups)
+
+        async_items = asyncio.run(exercise())
+        self.assertEqual([item["id"] for item in async_items], expected_ids)
+        self.assertEqual(async_requests, ["124,119", *group_queries])
+
+    def test_menu_items_cache_is_discarded_when_optional_groups_change(self):
+        hp_groups = MenuItemNames.hp_sys_groups()
+        hybrid_ids = [124, 119, 123, 125, 115, 349, 348, 337, 340, 341, 127]
+        hp_ids = [124, 119] + [item.value for group in hp_groups for item in group]
+
+        def get(path):
+            return [
+                {"id": int(item_id)}
+                for item_id in path.split("menuItems=", 1)[1].split(",")
+            ]
+
+        api = AristonAPI("user", "password", api_url="https://example.test/api/")
+        with patch.object(api, "_get", side_effect=get) as request:
+            first = api.get_menu_items("gw-1", optional_groups=hp_groups)
+            second = api.get_menu_items("gw-1", include_hybrid_items=True)
+            third = api.get_menu_items("gw-1", include_hybrid_items=True)
+            fourth = api.get_menu_items("gw-1", optional_groups=hp_groups)
+
+        self.assertEqual([item["id"] for item in first], hp_ids)
+        self.assertEqual([item["id"] for item in second], hybrid_ids)
+        self.assertEqual([item["id"] for item in third], hybrid_ids)
+        self.assertEqual([item["id"] for item in fourth], hp_ids)
+        discovery_hp = 1 + len(hp_groups)
+        discovery_hybrid = 1 + len(MenuItemNames.hybrid_groups())
+        self.assertEqual(
+            request.call_count, discovery_hp + discovery_hybrid + 1 + discovery_hp
+        )
+
+    def test_menu_items_explicit_groups_split_failures_and_skip_empty_groups(self):
+        groups = (
+            (MenuItemNames.HP_SYS_MODE, MenuItemNames.HP_SYS_OUTSIDE_AIR_TEMP),
+            (MenuItemNames.HP_SYS_RUNNING_HOURS, MenuItemNames.HP_SYS_ON_CYCLES),
+            (MenuItemNames.HP_SYS_COMPRESSOR_FREQUENCY,),
+        )
+        requests = []
+
+        async def get(path):
+            requested = path.split("menuItems=", 1)[1]
+            requests.append(requested)
+            if requested in ("60,71", "71"):
+                raise ConnectionException(500)
+            if requested == "253,254":
+                return None
+            return [{"id": int(item_id)} for item_id in requested.split(",")]
+
+        api = AristonAPI("user", "password", api_url="https://example.test/api/")
+
+        async def exercise():
+            with patch.object(api, "_async_get", new=AsyncMock(side_effect=get)):
+                first = await api.async_get_menu_items("gw-1", optional_groups=groups)
+                second = await api.async_get_menu_items("gw-1", optional_groups=groups)
+                return first, second
+
+        first, second = asyncio.run(exercise())
+
+        self.assertEqual([item["id"] for item in first], [124, 119, 60, 266])
+        self.assertEqual([item["id"] for item in second], [124, 119, 60, 266])
+        self.assertEqual(
+            requests,
+            ["124,119", "60,71", "60", "71", "253,254", "266", "124,119,60,266"],
         )
 
     def test_menu_items_cache_supported_ids_and_recover_on_500_or_550(self):

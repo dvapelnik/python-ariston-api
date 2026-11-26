@@ -139,6 +139,20 @@ def _collect_menu_item_ids(
     return [menu_item.value for menu_item in fallback_group]
 
 
+MenuItemGroups = tuple[tuple[MenuItemNames, ...], ...]
+
+
+def _resolve_optional_menu_groups(
+    include_hybrid_items: bool, optional_groups: Optional[MenuItemGroups]
+) -> MenuItemGroups:
+    """Return the optional menu-item groups to request, if any."""
+    if optional_groups is not None:
+        return optional_groups
+    if include_hybrid_items:
+        return MenuItemNames.hybrid_groups()
+    return ()
+
+
 def _menu_items_path(api_url: str, gw_id: str, menu_items_query: str) -> str:
     """Build the menuItems endpoint URL for a gateway and comma-joined IDs."""
     return f"{api_url}{ARISTON_MENU_ITEMS}/{gw_id}?menuItems={menu_items_query}"
@@ -179,6 +193,7 @@ class AristonAPI:
         self._hybrid_menu_items: dict[str, tuple[str, ...]] = {}
         self._hybrid_menu_grouped_mode: set[str] = set()
         self._hybrid_menu_items_expires_at: dict[str, float] = {}
+        self._hybrid_menu_groups: dict[str, MenuItemGroups] = {}
         # Sync (requests) R2 web-app session; created lazily on first use.
         self.__r2_requests_session: Optional[requests.Session] = None
 
@@ -400,10 +415,20 @@ class AristonAPI:
         return ",".join(str(item_id) for item_id in ordered)
 
     def _get_cached_menu_queries(
-        self, gw_id: str, include_hybrid_items: bool
+        self, gw_id: str, groups: MenuItemGroups
     ) -> Optional[tuple[str, ...]]:
-        """Return unexpired cached menu-item queries for a gateway, if any."""
-        if not include_hybrid_items:
+        """Return unexpired cached menu-item queries for a gateway, if any.
+
+        The cache holds the result of one set of optional groups. A request for
+        other groups discards it.
+        """
+        if not groups:
+            return None
+        if self._hybrid_menu_groups.get(gw_id, groups) != groups:
+            self._hybrid_menu_items.pop(gw_id, None)
+            self._hybrid_menu_items_expires_at.pop(gw_id, None)
+            self._hybrid_menu_grouped_mode.discard(gw_id)
+            self._hybrid_menu_groups.pop(gw_id, None)
             return None
         expires_at = self._hybrid_menu_items_expires_at.get(gw_id)
         if expires_at is not None and time.time() >= expires_at:
@@ -431,8 +456,10 @@ class AristonAPI:
         discovered_ids: list[int],
         working_queries: list[str],
         incomplete: bool,
+        groups: MenuItemGroups,
     ) -> None:
         """Persist menu queries and set TTL when any item had a transient 500."""
+        self._hybrid_menu_groups[gw_id] = groups
         if gw_id in self._hybrid_menu_grouped_mode:
             self._hybrid_menu_items[gw_id] = tuple(dict.fromkeys(working_queries))
         else:
@@ -447,10 +474,17 @@ class AristonAPI:
             self._hybrid_menu_items_expires_at.pop(gw_id, None)
 
     def get_menu_items(
-        self, gw_id: str, include_hybrid_items: bool = False
+        self,
+        gw_id: str,
+        include_hybrid_items: bool = False,
+        optional_groups: Optional[MenuItemGroups] = None,
     ) -> list[dict[str, Any]]:
-        """Get core menu items and, when requested, optional hybrid values."""
-        cached_queries = self._get_cached_menu_queries(gw_id, include_hybrid_items)
+        """Get core menu items and, when requested, optional group values.
+
+        optional_groups overrides the default hybrid groups of include_hybrid_items.
+        """
+        groups = _resolve_optional_menu_groups(include_hybrid_items, optional_groups)
+        cached_queries = self._get_cached_menu_queries(gw_id, groups)
         if cached_queries is not None:
             try:
                 cached_items: list[dict[str, Any]] = []
@@ -465,14 +499,14 @@ class AristonAPI:
 
         core_query = MenuItemNames.core_values()
         items = self._get(_menu_items_path(self.__api_url, gw_id, core_query))
-        if items is None or not include_hybrid_items:
+        if items is None or not groups:
             return items or []
 
         core_snapshot = list(items)
         discovered_ids: list[int] = []
         working_queries: list[str] = [core_query]
         incomplete = False
-        for group in MenuItemNames.hybrid_groups():
+        for group in groups:
             group_query = ",".join(str(item.value) for item in group)
             try:
                 additional_items = self._get(
@@ -505,7 +539,7 @@ class AristonAPI:
             )
 
         self._store_discovered_menu_items(
-            gw_id, core_snapshot, discovered_ids, working_queries, incomplete
+            gw_id, core_snapshot, discovered_ids, working_queries, incomplete, groups
         )
         return items
 
@@ -1240,10 +1274,17 @@ class AristonAPI:
         return {}
 
     async def async_get_menu_items(
-        self, gw_id: str, include_hybrid_items: bool = False
+        self,
+        gw_id: str,
+        include_hybrid_items: bool = False,
+        optional_groups: Optional[MenuItemGroups] = None,
     ) -> list[dict[str, Any]]:
-        """Async get core menu items and optional hybrid values."""
-        cached_queries = self._get_cached_menu_queries(gw_id, include_hybrid_items)
+        """Async get core menu items and, when requested, optional group values.
+
+        optional_groups overrides the default hybrid groups of include_hybrid_items.
+        """
+        groups = _resolve_optional_menu_groups(include_hybrid_items, optional_groups)
+        cached_queries = self._get_cached_menu_queries(gw_id, groups)
         if cached_queries is not None:
             try:
                 cached_items: list[dict[str, Any]] = []
@@ -1260,14 +1301,14 @@ class AristonAPI:
 
         core_query = MenuItemNames.core_values()
         items = await self._async_get(_menu_items_path(self.__api_url, gw_id, core_query))
-        if items is None or not include_hybrid_items:
+        if items is None or not groups:
             return items or []
 
         core_snapshot = list(items)
         discovered_ids: list[int] = []
         working_queries: list[str] = [core_query]
         incomplete = False
-        for group in MenuItemNames.hybrid_groups():
+        for group in groups:
             group_query = ",".join(str(item.value) for item in group)
             try:
                 additional_items = await self._async_get(
@@ -1300,7 +1341,7 @@ class AristonAPI:
             )
 
         self._store_discovered_menu_items(
-            gw_id, core_snapshot, discovered_ids, working_queries, incomplete
+            gw_id, core_snapshot, discovered_ids, working_queries, incomplete, groups
         )
         return items
 
