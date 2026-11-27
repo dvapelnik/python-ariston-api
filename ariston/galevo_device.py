@@ -113,6 +113,16 @@ class AristonGalevoDevice(AristonDevice):
         self.custom_features[DeviceProperties.IS_QUIET] = (
             self.is_quiet_value is not None
         )
+        self.custom_features[DeviceProperties.IS_DHW_BOOST] = (
+            self._has_dhw_boost() and self.dhw_boost_value is not None
+        )
+
+    def _has_dhw_boost(self) -> bool:
+        """Return True for a heat pump system, the only one with DHW boost."""
+        return bool(
+            self.features.get(DeviceFeatures.HP_SYS) is True
+            and self.features.get(DeviceFeatures.HYBRID_SYS) is not True
+        )
 
     def _should_include_hybrid_menu_items(self) -> bool:
         """Return True if the device is a hybrid or heat pump system."""
@@ -461,6 +471,23 @@ class AristonGalevoDevice(AristonDevice):
     def is_quiet_value(self) -> Optional[str]:
         """Get is quiet value"""
         return self._get_item_by_id(DeviceProperties.IS_QUIET, PropertyType.VALUE)
+
+    @property
+    def dhw_boost_value(self) -> Optional[bool]:
+        """Get domestic hot water boost value"""
+        item = next(
+            (
+                item
+                for item in self.data.get("items", [])
+                if item.get("id") == DeviceProperties.IS_DHW_BOOST
+                and item.get(PropertyType.ZONE) == 0
+            ),
+            None,
+        )
+        if not item or item.get("error") or item.get("invalid"):
+            return None
+        value = item.get(PropertyType.VALUE)
+        return bool(value) if value is not None else None
 
     @property
     def ch_flow_setpoint_temp_value(self) -> str:
@@ -1081,6 +1108,16 @@ class AristonGalevoDevice(AristonDevice):
         """Async set is quiet"""
         await self.async_set_item_by_id(
             DeviceProperties.IS_QUIET, 1.0 if is_quiet else 0.0
+        )
+
+    def set_dhw_boost(self, dhw_boost: bool):
+        """Set domestic hot water boost"""
+        self.set_item_by_id(DeviceProperties.IS_DHW_BOOST, 1.0 if dhw_boost else 0.0)
+
+    async def async_set_dhw_boost(self, dhw_boost: bool):
+        """Async set domestic hot water boost"""
+        await self.async_set_item_by_id(
+            DeviceProperties.IS_DHW_BOOST, 1.0 if dhw_boost else 0.0
         )
 
     def set_plant_mode(self, plant_mode: PlantMode):

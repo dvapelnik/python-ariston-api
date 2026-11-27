@@ -894,6 +894,51 @@ class AristonGalevoDeviceTests(unittest.TestCase):
         self.assertIsNone(device.ch_return_temp_value)
         self.assertEqual(device.hp_outside_air_temp_value, 0.0)
 
+    def test_dhw_boost_is_available_only_for_heat_pump_systems(self):
+        device = self.make_device()
+        device.features = {
+            DeviceFeatures.ZONES: [{ZoneAttribute.NUM: 1, ZoneAttribute.NAME: "Living"}],
+            DeviceFeatures.HP_SYS: True,
+            DeviceFeatures.HYBRID_SYS: False,
+        }
+        device.data = self.make_data()
+        device._update_state()
+        self.assertTrue(device.custom_features[DeviceProperties.IS_DHW_BOOST])
+        self.assertIs(device.dhw_boost_value, True)
+
+        device.set_dhw_boost(False)
+        self.assertIs(device.dhw_boost_value, False)
+        self.assertEqual(
+            device.api.set_property.call_args.args[3:6],
+            (DeviceProperties.IS_DHW_BOOST, 0.0, 1),
+        )
+
+        device.api.async_set_property = AsyncMock()
+        asyncio.run(device.async_set_dhw_boost(True))
+        self.assertIs(device.dhw_boost_value, True)
+        self.assertEqual(
+            device.api.async_set_property.call_args.args[3:6],
+            (DeviceProperties.IS_DHW_BOOST, 1.0, 0.0),
+        )
+
+        for item in device.data["items"]:
+            if item["id"] == DeviceProperties.IS_DHW_BOOST:
+                item["error"] = True
+        device._update_state()
+        self.assertIsNone(device.dhw_boost_value)
+        self.assertFalse(device.custom_features[DeviceProperties.IS_DHW_BOOST])
+
+        for features in (
+            {DeviceFeatures.HP_SYS: False},
+            {DeviceFeatures.HP_SYS: True, DeviceFeatures.HYBRID_SYS: True},
+        ):
+            with self.subTest(features=features):
+                other = self.make_device()
+                other.features = features
+                other.data = self.make_data()
+                other._update_state()
+                self.assertFalse(other.custom_features[DeviceProperties.IS_DHW_BOOST])
+
 
 if __name__ == "__main__":
     unittest.main()
