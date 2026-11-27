@@ -604,6 +604,7 @@ class DeviceProperties(ExtendedStrEnum):
     BUFFER_TIME_PROG_COMFORT_COOLING_TEMP = "BufferTimeProgComfortCoolingTemp"
     BUFFER_TIME_PROG_ECONOMY_COOLING_TEMP = "BufferTimeProgEconomyCoolingTemp"
     IS_QUIET = "IsQuite"  # ariston misspelled IsQuiet
+    IS_DHW_BOOST = "IsDhwBoost"
 
 
 class ThermostatProperties(ExtendedStrEnum):
