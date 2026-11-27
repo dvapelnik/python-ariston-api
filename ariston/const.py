@@ -692,16 +692,6 @@ class MenuItemNames(IntEnum):
     HP_SYS_BACKUP_RESISTANCE_2 = 69
     HP_SYS_BACKUP_RESISTANCE_3 = 70
     HP_SYS_OUTSIDE_AIR_TEMP = 71
-    HP_SYS_RUNNING_HOURS = 253
-    HP_SYS_ON_CYCLES = 254
-    HP_SYS_RESISTANCE_1_RUNNING_HOURS = 255
-    HP_SYS_RESISTANCE_2_RUNNING_HOURS = 256
-    HP_SYS_RESISTANCE_3_RUNNING_HOURS = 257
-    HP_SYS_RESISTANCE_1_ON_CYCLES = 258
-    HP_SYS_DEFROST_HOURS = 259
-    HP_SYS_COOLING_RUNNING_HOURS = 260
-    HP_SYS_HEATING_RUNNING_HOURS = 261
-    HP_SYS_DHW_RUNNING_HOURS = 262
     HP_SYS_CH_FLOW_SETPOINT_TEMP = 263
     HP_SYS_CH_FLOW_TEMP = 264
     HP_SYS_CH_RETURN_TEMP = 265
@@ -745,20 +735,6 @@ class MenuItemNames(IntEnum):
                 cls.HP_SYS_BACKUP_RESISTANCE_1,
                 cls.HP_SYS_BACKUP_RESISTANCE_2,
                 cls.HP_SYS_BACKUP_RESISTANCE_3,
-            ),
-            (
-                cls.HP_SYS_RUNNING_HOURS,
-                cls.HP_SYS_ON_CYCLES,
-                cls.HP_SYS_DEFROST_HOURS,
-                cls.HP_SYS_COOLING_RUNNING_HOURS,
-                cls.HP_SYS_HEATING_RUNNING_HOURS,
-                cls.HP_SYS_DHW_RUNNING_HOURS,
-            ),
-            (
-                cls.HP_SYS_RESISTANCE_1_RUNNING_HOURS,
-                cls.HP_SYS_RESISTANCE_2_RUNNING_HOURS,
-                cls.HP_SYS_RESISTANCE_3_RUNNING_HOURS,
-                cls.HP_SYS_RESISTANCE_1_ON_CYCLES,
             ),
         )
 

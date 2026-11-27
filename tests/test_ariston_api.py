@@ -541,7 +541,10 @@ class AristonAPIRequestTests(unittest.TestCase):
     def test_menu_items_explicit_groups_split_failures_and_skip_empty_groups(self):
         groups = (
             (MenuItemNames.HP_SYS_MODE, MenuItemNames.HP_SYS_OUTSIDE_AIR_TEMP),
-            (MenuItemNames.HP_SYS_RUNNING_HOURS, MenuItemNames.HP_SYS_ON_CYCLES),
+            (
+                MenuItemNames.HP_SYS_DHW_STORAGE_TEMP,
+                MenuItemNames.HP_SYS_BACKUP_RESISTANCE_1,
+            ),
             (MenuItemNames.HP_SYS_COMPRESSOR_FREQUENCY,),
         )
         requests = []
@@ -551,7 +554,7 @@ class AristonAPIRequestTests(unittest.TestCase):
             requests.append(requested)
             if requested in ("60,71", "71"):
                 raise ConnectionException(500)
-            if requested == "253,254":
+            if requested == "67,68":
                 return None
             return [{"id": int(item_id)} for item_id in requested.split(",")]
 
@@ -569,7 +572,7 @@ class AristonAPIRequestTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in second], [124, 119, 60, 266])
         self.assertEqual(
             requests,
-            ["124,119", "60,71", "60", "71", "253,254", "266", "124,119,60,266"],
+            ["124,119", "60,71", "60", "71", "67,68", "266", "124,119,60,266"],
         )
 
     def test_menu_items_cache_supported_ids_and_recover_on_500_or_550(self):

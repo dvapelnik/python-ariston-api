@@ -920,15 +920,6 @@ class AristonGalevoDeviceTests(unittest.TestCase):
                 PropertyType.OPTIONS: {"0": "OFF", "1": "ON"},
             }
 
-        def counter(item_id, value):
-            return {
-                "id": item_id,
-                PropertyType.VALUE: value,
-                PropertyType.UNIT: "",
-                "isEnum": False,
-                "error": False,
-            }
-
         return [
             {
                 "id": MenuItemNames.SIGNAL_STRENGTH.value,
@@ -957,16 +948,6 @@ class AristonGalevoDeviceTests(unittest.TestCase):
             on_off(MenuItemNames.HP_SYS_BACKUP_RESISTANCE_1.value, 0.0),
             on_off(MenuItemNames.HP_SYS_BACKUP_RESISTANCE_2.value, 1.0),
             on_off(MenuItemNames.HP_SYS_BACKUP_RESISTANCE_3.value, 0.0),
-            counter(MenuItemNames.HP_SYS_RUNNING_HOURS.value, 77.0),
-            counter(MenuItemNames.HP_SYS_ON_CYCLES.value, 199.0),
-            counter(MenuItemNames.HP_SYS_DEFROST_HOURS.value, 1.0),
-            counter(MenuItemNames.HP_SYS_COOLING_RUNNING_HOURS.value, 0.0),
-            counter(MenuItemNames.HP_SYS_HEATING_RUNNING_HOURS.value, 84.0),
-            counter(MenuItemNames.HP_SYS_DHW_RUNNING_HOURS.value, 13.0),
-            counter(MenuItemNames.HP_SYS_RESISTANCE_1_RUNNING_HOURS.value, 1.0),
-            counter(MenuItemNames.HP_SYS_RESISTANCE_2_RUNNING_HOURS.value, 0.0),
-            counter(MenuItemNames.HP_SYS_RESISTANCE_3_RUNNING_HOURS.value, "bad"),
-            counter(MenuItemNames.HP_SYS_RESISTANCE_1_ON_CYCLES.value, 6.0),
         ]
 
     def make_hp_sys_device(self):
@@ -1084,19 +1065,8 @@ class AristonGalevoDeviceTests(unittest.TestCase):
         self.assertEqual(device.hp_compressor_frequency_unit, "Hz")
         self.assertIs(device.ch_backup_resistance_2_value, True)
         self.assertIs(device.ch_backup_resistance_3_value, False)
-        self.assertEqual(device.hp_running_hours_value, 770)
-        self.assertEqual(device.hp_on_cycles_value, 1990)
-        self.assertEqual(device.hp_defrost_hours_value, 10)
-        self.assertEqual(device.hp_cooling_running_hours_value, 0)
-        self.assertEqual(device.hp_heating_running_hours_value, 840)
-        self.assertEqual(device.hp_dhw_running_hours_value, 130)
-        self.assertEqual(device.ch_backup_resistance_1_running_hours_value, 10)
-        self.assertEqual(device.ch_backup_resistance_2_running_hours_value, 0)
-        self.assertIsNone(device.ch_backup_resistance_3_running_hours_value)
-        self.assertEqual(device.ch_backup_resistance_1_on_cycles_value, 60)
 
         device.menu_items = []
-        self.assertIsNone(device.hp_running_hours_value)
         self.assertIsNone(device.ch_backup_resistance_2_value)
         self.assertIsNone(device.hp_compressor_frequency_value)
 

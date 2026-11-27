@@ -34,8 +34,6 @@ from .device import AristonDevice
 _LOGGER = logging.getLogger(__name__)
 _MENU_ITEM_UNAVAILABLE_VALUES = frozenset({3276.0, 3276.7, -3276.8, -3277.0})
 _CH_RETURN_TEMP_UNAVAILABLE_VALUES = _MENU_ITEM_UNAVAILABLE_VALUES | {0.0}
-# The gateway reports running hours and on-cycles in units of ten.
-_MENU_ITEM_COUNTER_SCALE = 10
 
 
 class AristonGalevoDevice(AristonDevice):
@@ -764,82 +762,10 @@ class AristonGalevoDevice(AristonDevice):
         """Get CH backup resistance 3 state"""
         return self._get_menu_item_bool(MenuItemNames.HP_SYS_BACKUP_RESISTANCE_3)
 
-    @property
-    def hp_running_hours_value(self) -> Optional[int]:
-        """Get heat pump running hours"""
-        return self._get_menu_item_counter(MenuItemNames.HP_SYS_RUNNING_HOURS)
-
-    @property
-    def hp_on_cycles_value(self) -> Optional[int]:
-        """Get heat pump on-cycles"""
-        return self._get_menu_item_counter(MenuItemNames.HP_SYS_ON_CYCLES)
-
-    @property
-    def hp_defrost_hours_value(self) -> Optional[int]:
-        """Get heat pump defrost hours"""
-        return self._get_menu_item_counter(MenuItemNames.HP_SYS_DEFROST_HOURS)
-
-    @property
-    def hp_cooling_running_hours_value(self) -> Optional[int]:
-        """Get heat pump cooling running hours"""
-        return self._get_menu_item_counter(
-            MenuItemNames.HP_SYS_COOLING_RUNNING_HOURS
-        )
-
-    @property
-    def hp_heating_running_hours_value(self) -> Optional[int]:
-        """Get heat pump heating running hours"""
-        return self._get_menu_item_counter(
-            MenuItemNames.HP_SYS_HEATING_RUNNING_HOURS
-        )
-
-    @property
-    def hp_dhw_running_hours_value(self) -> Optional[int]:
-        """Get heat pump DHW running hours"""
-        return self._get_menu_item_counter(MenuItemNames.HP_SYS_DHW_RUNNING_HOURS)
-
-    @property
-    def ch_backup_resistance_1_running_hours_value(self) -> Optional[int]:
-        """Get CH backup resistance 1 running hours"""
-        return self._get_menu_item_counter(
-            MenuItemNames.HP_SYS_RESISTANCE_1_RUNNING_HOURS
-        )
-
-    @property
-    def ch_backup_resistance_2_running_hours_value(self) -> Optional[int]:
-        """Get CH backup resistance 2 running hours"""
-        return self._get_menu_item_counter(
-            MenuItemNames.HP_SYS_RESISTANCE_2_RUNNING_HOURS
-        )
-
-    @property
-    def ch_backup_resistance_3_running_hours_value(self) -> Optional[int]:
-        """Get CH backup resistance 3 running hours"""
-        return self._get_menu_item_counter(
-            MenuItemNames.HP_SYS_RESISTANCE_3_RUNNING_HOURS
-        )
-
-    @property
-    def ch_backup_resistance_1_on_cycles_value(self) -> Optional[int]:
-        """Get CH backup resistance 1 on-cycles"""
-        return self._get_menu_item_counter(
-            MenuItemNames.HP_SYS_RESISTANCE_1_ON_CYCLES
-        )
-
     def _get_menu_item_bool(self, menu_item: MenuItemNames) -> Optional[bool]:
         """Return an on/off menu item as a boolean."""
         value = self.get_menu_item_value(menu_item.value)
         return bool(value) if value is not None else None
-
-    def _get_menu_item_counter(self, menu_item: MenuItemNames) -> Optional[int]:
-        """Return a running-hours or on-cycles menu item in whole units."""
-        value = self.get_menu_item_value(menu_item.value)
-        if value is None or isinstance(value, bool):
-            return None
-        try:
-            return int(round(float(value) * _MENU_ITEM_COUNTER_SCALE))
-        except (TypeError, ValueError):
-            return None
 
     def get_menu_item_value(self, menu_item_id: int) -> Any:
         """Return a value, treating the gateway's unavailable marker as empty."""
