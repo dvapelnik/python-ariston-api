@@ -18,6 +18,7 @@ from ariston.const import (
     GasEnergyUnit,
     GasType,
     GalevoDeviceAttribute,
+    MenuItemFamily,
     MenuItemNames,
     PlantMode,
     PropertyType,
@@ -894,13 +895,136 @@ class AristonGalevoDeviceTests(unittest.TestCase):
         self.assertIsNone(device.ch_return_temp_value)
         self.assertEqual(device.hp_outside_air_temp_value, 0.0)
 
-    def test_dhw_boost_is_available_only_for_heat_pump_systems(self):
+    @staticmethod
+    def make_hp_sys_menu_items():
+        """Menu items as reported by a heat pump without an EM20 energy manager."""
+
+        def on_off(item_id, value):
+            return {
+                "id": item_id,
+                PropertyType.VALUE: value,
+                PropertyType.UNIT: "",
+                "isEnum": True,
+                "error": False,
+                PropertyType.OPTIONS: {"0": "OFF", "1": "ON"},
+            }
+
+        return [
+            {
+                "id": MenuItemNames.SIGNAL_STRENGTH.value,
+                PropertyType.VALUE: 90.0,
+                PropertyType.UNIT: "%",
+            },
+            on_off(MenuItemNames.HP_SYS_BACKUP_RESISTANCE_1.value, 0.0),
+            on_off(MenuItemNames.HP_SYS_BACKUP_RESISTANCE_2.value, 1.0),
+            on_off(MenuItemNames.HP_SYS_BACKUP_RESISTANCE_3.value, 0.0),
+        ]
+
+    def make_hp_sys_device(self):
         device = self.make_device()
         device.features = {
             DeviceFeatures.ZONES: [{ZoneAttribute.NUM: 1, ZoneAttribute.NAME: "Living"}],
             DeviceFeatures.HP_SYS: True,
             DeviceFeatures.HYBRID_SYS: False,
+            DeviceFeatures.HAS_EM20: False,
         }
+        device.menu_items = self.make_hp_sys_menu_items()
+        return device
+
+    def test_menu_item_family_needs_heat_pump_that_reports_no_em20(self):
+        device = self.make_hp_sys_device()
+        self.assertIs(device.menu_item_family, MenuItemFamily.HP_SYS)
+
+        for feature, value in (
+            (DeviceFeatures.HAS_EM20, True),
+            (DeviceFeatures.HAS_EM20, None),
+            (DeviceFeatures.HYBRID_SYS, True),
+            (DeviceFeatures.HP_SYS, False),
+        ):
+            with self.subTest(feature=feature, value=value):
+                device = self.make_hp_sys_device()
+                device.features[feature] = value
+                self.assertIs(device.menu_item_family, MenuItemFamily.DEFAULT)
+
+        device = self.make_hp_sys_device()
+        del device.features[DeviceFeatures.HAS_EM20]
+        self.assertIs(device.menu_item_family, MenuItemFamily.DEFAULT)
+
+    def test_hp_sys_family_requests_its_own_menu_item_groups(self):
+        expected_groups = MenuItemNames.hp_sys_groups()
+        self.assertEqual(
+            MenuItemNames.optional_groups(MenuItemFamily.HP_SYS), expected_groups
+        )
+        self.assertEqual(
+            MenuItemNames.optional_groups(MenuItemFamily.DEFAULT),
+            MenuItemNames.hybrid_groups(),
+        )
+
+        device = self.make_hp_sys_device()
+        device.api.get_properties.return_value = self.make_data()
+        device.api.get_menu_items.return_value = device.menu_items
+        device.update_state()
+        device.api.get_menu_items.assert_called_once_with(
+            "gw-1", include_hybrid_items=True, optional_groups=expected_groups
+        )
+
+        device = self.make_hp_sys_device()
+        device.api.async_get_properties = AsyncMock(return_value=self.make_data())
+        device.api.async_get_menu_items = AsyncMock(return_value=device.menu_items)
+        asyncio.run(device.async_update_state())
+        device.api.async_get_menu_items.assert_awaited_once_with(
+            "gw-1", include_hybrid_items=True, optional_groups=expected_groups
+        )
+
+    def test_hp_sys_family_reports_backup_resistance_states(self):
+        device = self.make_hp_sys_device()
+        device.api.get_properties.return_value = self.make_data()
+        device.api.get_menu_items.return_value = device.menu_items
+
+        device.update_state()
+
+        self.assertIs(device.ch_backup_resistance_1_value, False)
+        self.assertIs(device.ch_backup_resistance_2_value, True)
+        self.assertIs(device.ch_backup_resistance_3_value, False)
+        self.assertIs(
+            device.get_menu_item_value(MenuItemNames.CH_BACKUP_RESISTANCE_1.value),
+            0.0,
+        )
+        for menu_item in (
+            MenuItemNames.CH_BACKUP_RESISTANCE_1,
+            MenuItemNames.HP_SYS_BACKUP_RESISTANCE_2,
+            MenuItemNames.HP_SYS_BACKUP_RESISTANCE_3,
+        ):
+            with self.subTest(menu_item=menu_item):
+                self.assertTrue(device.custom_features[str(menu_item.value)])
+        for menu_item in (
+            MenuItemNames.HP_MODE,
+            MenuItemNames.CH_FLOW_TEMP_BOILER,
+            MenuItemNames.GAS_POWER,
+        ):
+            with self.subTest(menu_item=menu_item):
+                self.assertFalse(device.custom_features[str(menu_item.value)])
+
+        device.menu_items = []
+        self.assertIsNone(device.ch_backup_resistance_1_value)
+        self.assertIsNone(device.ch_backup_resistance_2_value)
+        self.assertIsNone(device.ch_backup_resistance_3_value)
+
+    def test_hp_sys_family_falls_back_to_default_menu_item_id(self):
+        device = self.make_hp_sys_device()
+        device.menu_items = [
+            {
+                "id": MenuItemNames.CH_BACKUP_RESISTANCE_1.value,
+                PropertyType.VALUE: 1.0,
+                PropertyType.UNIT: "",
+            }
+        ]
+
+        self.assertIs(device.ch_backup_resistance_1_value, True)
+        self.assertIsNone(device.get_menu_item_value(999))
+
+    def test_dhw_boost_is_available_only_for_heat_pump_systems(self):
+        device = self.make_hp_sys_device()
         device.data = self.make_data()
         device._update_state()
         self.assertTrue(device.custom_features[DeviceProperties.IS_DHW_BOOST])
