@@ -12,6 +12,7 @@ import asyncio
 import aiohttp
 import requests
 
+from .request_spacing import RequestSpacer
 from .const import (
     ARISTON_API_URL,
     ARISTON_USER_AGENT,
@@ -161,8 +162,13 @@ class AristonAPI:
         password: str,
         api_url: str = ARISTON_API_URL,
         user_agent: str = ARISTON_USER_AGENT,
+        request_spacing_seconds: float = 0.0,
     ) -> None:
-        """Constructor for Ariston API."""
+        """Constructor for Ariston API.
+
+        request_spacing_seconds is the minimum pause between two API requests
+        of this account. 0 keeps the requests unqueued and parallel.
+        """
         self.__username = username
         self.__password = password
         self.__api_url = api_url
@@ -176,6 +182,10 @@ class AristonAPI:
         # API URLs must not silence each other; the three coordinators for
         # one account still share one API instance.
         self._blocked_until = 0.0
+        # One queue for all API requests of this account (login, properties,
+        # menu items, bus errors, reports). The R2 web-app requests are not
+        # part of it.
+        self._request_spacer = RequestSpacer(request_spacing_seconds)
         self._rate_limit_streak = 0
         self._rate_limit_retry_epoch = 0
         self._rate_limit_retry_in_flight = False
@@ -186,6 +196,22 @@ class AristonAPI:
         self._hybrid_menu_groups: dict[str, MenuItemGroups] = {}
         # Sync (requests) R2 web-app session; created lazily on first use.
         self.__r2_requests_session: Optional[requests.Session] = None
+
+    @property
+    def request_spacing_seconds(self) -> float:
+        """Minimum pause between two API requests, in seconds. 0 means no queue."""
+        return self._request_spacer.spacing_seconds
+
+    @request_spacing_seconds.setter
+    def request_spacing_seconds(self, spacing_seconds: float) -> None:
+        self._request_spacer.spacing_seconds = spacing_seconds
+
+    def _raise_if_blocked(self, rate_limit_retry: bool) -> None:
+        """Raise the 429 exception while a known block window lasts."""
+        if not rate_limit_retry and time.time() < self._blocked_until:
+            raise self._rate_limit_exception(
+                "Rate limited; skipping request until the block window ends"
+            )
 
     def _rate_limit_exception(self, payload: Any) -> ConnectionException:
         """Build a 429 ConnectionException carrying the remaining block delay."""
@@ -817,10 +843,7 @@ class AristonAPI:
         rate_limit_retry: bool = False,
     ) -> Optional[dict[str, Any]]:
         """Request with requests"""
-        if not rate_limit_retry and time.time() < self._blocked_until:
-            raise self._rate_limit_exception(
-                "Rate limited; skipping request until the block window ends"
-            )
+        self._raise_if_blocked(rate_limit_retry)
         headers: dict[str, Any] = {
             "User-Agent": self.__user_agent,
             "ar.authToken": self.__token,
@@ -832,9 +855,13 @@ class AristonAPI:
             path,
             params,
         )
-        response = requests.request(
-            method, path, params=params, json=body, headers=headers, timeout=30
-        )
+        with self._request_spacer.slot():
+            # A request that waited in the queue must not go into a block that
+            # an earlier request found in the meantime.
+            self._raise_if_blocked(rate_limit_retry)
+            response = requests.request(
+                method, path, params=params, json=body, headers=headers, timeout=30
+            )
         if not response.ok:
             match response.status_code:
                 case 405:
@@ -1794,10 +1821,7 @@ class AristonAPI:
         rate_limit_retry: bool = False,
     ) -> Optional[dict[str, Any]]:
         """Async request with aiohttp"""
-        if not rate_limit_retry and time.time() < self._blocked_until:
-            raise self._rate_limit_exception(
-                "Rate limited; skipping request until the block window ends"
-            )
+        self._raise_if_blocked(rate_limit_retry)
         headers: dict[str, Any] = {
             "User-Agent": self.__user_agent,
             "ar.authToken": self.__token,
@@ -1813,9 +1837,13 @@ class AristonAPI:
         # GALEVO property batches can take longer than other API requests.
         timeout = aiohttp.ClientTimeout(total=timeout_seconds)
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            response = await session.request(
-                method, path, params=params, json=body, headers=headers
-            )
+            async with self._request_spacer.async_slot():
+                # A request that waited in the queue must not go into a block
+                # that an earlier request found in the meantime.
+                self._raise_if_blocked(rate_limit_retry)
+                response = await session.request(
+                    method, path, params=params, json=body, headers=headers
+                )
 
             if not response.ok:
                 match response.status:

@@ -52,9 +52,12 @@ class Ariston:
         password: str,
         api_url: str = ARISTON_API_URL,
         user_agent: str = ARISTON_USER_AGENT,
+        request_spacing_seconds: float = 0.0,
     ) -> bool:
         """Connect to the ariston cloud"""
-        self.api = AristonAPI(username, password, api_url, user_agent)
+        self.api = AristonAPI(
+            username, password, api_url, user_agent, request_spacing_seconds
+        )
         return await self.api.async_connect()
 
     async def async_discover(self) -> list[dict[str, Any]]:
