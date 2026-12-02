@@ -271,6 +271,9 @@ class AristonGalevoDevice(AristonDevice):
             return self._get_item_by_id(
                 DeviceProperties.DHW_STORAGE_TEMPERATURE, PropertyType.VALUE
             )
+        storage_temp = self.hp_dhw_storage_temp_value
+        if storage_temp is not None:
+            return storage_temp
         return self._get_item_by_id(DeviceProperties.DHW_TEMP, PropertyType.VALUE)
 
     @property
@@ -710,6 +713,44 @@ class AristonGalevoDevice(AristonDevice):
     def hp_water_flow_temp_unit(self) -> Any:
         """Get heat pump water flow temp unit"""
         return self.get_menu_item_unit(MenuItemNames.HP_WATER_FLOW_TEMP.value)
+
+    @property
+    def hp_dhw_storage_temp_value(self) -> Any:
+        """Get heat pump DHW storage temperature value"""
+        return self.get_menu_item_value(MenuItemNames.HP_SYS_DHW_STORAGE_TEMP.value)
+
+    @property
+    def hp_dhw_storage_temp_unit(self) -> Any:
+        """Get heat pump DHW storage temperature unit"""
+        return self.get_menu_item_unit(MenuItemNames.HP_SYS_DHW_STORAGE_TEMP.value)
+
+    @property
+    def hp_ch_flow_setpoint_temp_value(self) -> Any:
+        """Get heat pump CH flow setpoint temperature value"""
+        return self.get_menu_item_value(
+            MenuItemNames.HP_SYS_CH_FLOW_SETPOINT_TEMP.value
+        )
+
+    @property
+    def hp_ch_flow_setpoint_temp_unit(self) -> Any:
+        """Get heat pump CH flow setpoint temperature unit"""
+        return self.get_menu_item_unit(
+            MenuItemNames.HP_SYS_CH_FLOW_SETPOINT_TEMP.value
+        )
+
+    @property
+    def hp_compressor_frequency_value(self) -> Any:
+        """Get heat pump actual compressor frequency value"""
+        return self.get_menu_item_value(
+            MenuItemNames.HP_SYS_COMPRESSOR_FREQUENCY.value
+        )
+
+    @property
+    def hp_compressor_frequency_unit(self) -> Any:
+        """Get heat pump actual compressor frequency unit"""
+        return self.get_menu_item_unit(
+            MenuItemNames.HP_SYS_COMPRESSOR_FREQUENCY.value
+        )
 
     @property
     def ch_backup_resistance_2_value(self) -> Optional[bool]:

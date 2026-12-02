@@ -899,6 +899,17 @@ class AristonGalevoDeviceTests(unittest.TestCase):
     def make_hp_sys_menu_items():
         """Menu items as reported by a heat pump without an EM20 energy manager."""
 
+        def temp(item_id, value):
+            return {
+                "id": item_id,
+                PropertyType.VALUE: value,
+                PropertyType.UNIT: "°C",
+                "isEnum": False,
+                "error": False,
+                PropertyType.MIN: -3277.0,
+                PropertyType.MAX: 3276.0,
+            }
+
         def on_off(item_id, value):
             return {
                 "id": item_id,
@@ -915,6 +926,25 @@ class AristonGalevoDeviceTests(unittest.TestCase):
                 PropertyType.VALUE: 90.0,
                 PropertyType.UNIT: "%",
             },
+            {
+                "id": MenuItemNames.HP_SYS_MODE.value,
+                PropertyType.VALUE: 3.0,
+                "isEnum": True,
+                "error": False,
+                PropertyType.OPTIONS: {"0": "OFF", "3": "Heating", "9": "Defrost"},
+            },
+            temp(MenuItemNames.HP_SYS_OUTSIDE_AIR_TEMP.value, 1.0),
+            temp(MenuItemNames.HP_SYS_CH_FLOW_TEMP.value, 36.0),
+            temp(MenuItemNames.HP_SYS_CH_RETURN_TEMP.value, 34.0),
+            temp(MenuItemNames.HP_SYS_CH_FLOW_SETPOINT_TEMP.value, 39.0),
+            {
+                "id": MenuItemNames.HP_SYS_COMPRESSOR_FREQUENCY.value,
+                PropertyType.VALUE: 32.0,
+                PropertyType.UNIT: "Hz",
+                "isEnum": False,
+                "error": False,
+            },
+            temp(MenuItemNames.HP_SYS_DHW_STORAGE_TEMP.value, 46.0),
             on_off(MenuItemNames.HP_SYS_BACKUP_RESISTANCE_1.value, 0.0),
             on_off(MenuItemNames.HP_SYS_BACKUP_RESISTANCE_2.value, 1.0),
             on_off(MenuItemNames.HP_SYS_BACKUP_RESISTANCE_3.value, 0.0),
@@ -976,51 +1006,93 @@ class AristonGalevoDeviceTests(unittest.TestCase):
             "gw-1", include_hybrid_items=True, optional_groups=expected_groups
         )
 
-    def test_hp_sys_family_reports_backup_resistance_states(self):
+    def test_hp_sys_family_translates_default_menu_item_ids(self):
         device = self.make_hp_sys_device()
         device.api.get_properties.return_value = self.make_data()
         device.api.get_menu_items.return_value = device.menu_items
 
         device.update_state()
 
+        self.assertEqual(device.hp_mode_value, "Heating")
+        self.assertEqual(device.hp_mode_options, ["OFF", "Heating", "Defrost"])
+        self.assertEqual(device.hp_outside_air_temp_value, 1.0)
+        self.assertEqual(device.hp_outside_air_temp_unit, "°C")
+        self.assertEqual(device.hp_water_flow_temp_value, 36.0)
+        self.assertEqual(device.ch_return_temp_value, 34.0)
         self.assertIs(device.ch_backup_resistance_1_value, False)
-        self.assertIs(device.ch_backup_resistance_2_value, True)
-        self.assertIs(device.ch_backup_resistance_3_value, False)
-        self.assertIs(
-            device.get_menu_item_value(MenuItemNames.CH_BACKUP_RESISTANCE_1.value),
-            0.0,
+        self.assertEqual(
+            device.get_menu_item_value(MenuItemNames.HP_WATER_FLOW_TEMP.value), 36.0
+        )
+        self.assertEqual(
+            device.get_menu_item_unit(MenuItemNames.HP_OUTSIDE_AIR_TEMP.value), "°C"
         )
         for menu_item in (
+            MenuItemNames.CH_RETURN_TEMP,
             MenuItemNames.CH_BACKUP_RESISTANCE_1,
-            MenuItemNames.HP_SYS_BACKUP_RESISTANCE_2,
-            MenuItemNames.HP_SYS_BACKUP_RESISTANCE_3,
+            MenuItemNames.HP_MODE,
+            MenuItemNames.HP_OUTSIDE_AIR_TEMP,
+            MenuItemNames.HP_WATER_FLOW_TEMP,
+            MenuItemNames.HP_SYS_COMPRESSOR_FREQUENCY,
+            MenuItemNames.HP_SYS_DHW_STORAGE_TEMP,
         ):
             with self.subTest(menu_item=menu_item):
                 self.assertTrue(device.custom_features[str(menu_item.value)])
         for menu_item in (
-            MenuItemNames.HP_MODE,
             MenuItemNames.CH_FLOW_TEMP_BOILER,
             MenuItemNames.GAS_POWER,
+            MenuItemNames.DHW_FLOW_RATE,
+            MenuItemNames.PUMP_MODULATION,
         ):
             with self.subTest(menu_item=menu_item):
                 self.assertFalse(device.custom_features[str(menu_item.value)])
 
+    def test_hp_sys_return_temperature_of_zero_is_a_valid_value(self):
+        device = self.make_hp_sys_device()
+        for item in device.menu_items:
+            if item["id"] == MenuItemNames.HP_SYS_CH_RETURN_TEMP.value:
+                item[PropertyType.VALUE] = 0.0
+
+        self.assertEqual(device.ch_return_temp_value, 0.0)
+
+    def test_hp_sys_family_new_values(self):
+        device = self.make_hp_sys_device()
+
+        self.assertEqual(device.hp_dhw_storage_temp_value, 46.0)
+        self.assertEqual(device.hp_dhw_storage_temp_unit, "°C")
+        self.assertEqual(device.hp_ch_flow_setpoint_temp_value, 39.0)
+        self.assertEqual(device.hp_ch_flow_setpoint_temp_unit, "°C")
+        self.assertEqual(device.hp_compressor_frequency_value, 32.0)
+        self.assertEqual(device.hp_compressor_frequency_unit, "Hz")
+        self.assertIs(device.ch_backup_resistance_2_value, True)
+        self.assertIs(device.ch_backup_resistance_3_value, False)
+
         device.menu_items = []
-        self.assertIsNone(device.ch_backup_resistance_1_value)
         self.assertIsNone(device.ch_backup_resistance_2_value)
-        self.assertIsNone(device.ch_backup_resistance_3_value)
+        self.assertIsNone(device.hp_compressor_frequency_value)
+
+    def test_hp_sys_dhw_storage_menu_item_replaces_target_fallback(self):
+        device = self.make_hp_sys_device()
+        device.custom_features[DeviceProperties.DHW_STORAGE_TEMPERATURE] = False
+        target = device.water_heater_target_temperature
+
+        self.assertEqual(device.water_heater_current_temperature, 46.0)
+
+        for item in device.menu_items:
+            if item["id"] == MenuItemNames.HP_SYS_DHW_STORAGE_TEMP.value:
+                item[PropertyType.VALUE] = 3276.0
+        self.assertEqual(device.water_heater_current_temperature, target)
 
     def test_hp_sys_family_falls_back_to_default_menu_item_id(self):
         device = self.make_hp_sys_device()
         device.menu_items = [
             {
-                "id": MenuItemNames.CH_BACKUP_RESISTANCE_1.value,
-                PropertyType.VALUE: 1.0,
-                PropertyType.UNIT: "",
+                "id": MenuItemNames.HP_WATER_FLOW_TEMP.value,
+                PropertyType.VALUE: 33.0,
+                PropertyType.UNIT: "°C",
             }
         ]
 
-        self.assertIs(device.ch_backup_resistance_1_value, True)
+        self.assertEqual(device.hp_water_flow_temp_value, 33.0)
         self.assertIsNone(device.get_menu_item_value(999))
 
     def test_dhw_boost_is_available_only_for_heat_pump_systems(self):
