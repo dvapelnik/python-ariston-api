@@ -735,16 +735,20 @@ class MenuItemNames(IntEnum):
 
     @classmethod
     def hp_sys_groups(cls) -> tuple[tuple["MenuItemNames", ...], ...]:
-        """Return small groups of optional menu items for heat pumps without EM20."""
+        """Return the optional menu items for heat pumps without EM20.
+
+        One group: this gateway type answers a request that has unknown ids with
+        the known ids only, and each group is one more request when the combined
+        request is not in use.
+        """
         return (
-            (cls.HP_SYS_MODE, cls.HP_SYS_OUTSIDE_AIR_TEMP),
             (
+                cls.HP_SYS_MODE,
+                cls.HP_SYS_OUTSIDE_AIR_TEMP,
                 cls.HP_SYS_CH_FLOW_TEMP,
                 cls.HP_SYS_CH_RETURN_TEMP,
                 cls.HP_SYS_CH_FLOW_SETPOINT_TEMP,
                 cls.HP_SYS_COMPRESSOR_FREQUENCY,
-            ),
-            (
                 cls.HP_SYS_DHW_STORAGE_TEMP,
                 cls.HP_SYS_BACKUP_RESISTANCE_1,
                 cls.HP_SYS_BACKUP_RESISTANCE_2,
