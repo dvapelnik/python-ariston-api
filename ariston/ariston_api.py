@@ -379,10 +379,11 @@ class AristonAPI:
 
     @staticmethod
     def get_items(features: dict[str, Any]) -> list[dict[str, int]]:
-        """Get the Final[str] strings from DeviceProperies and ThermostatProperties"""
+        """Get device properties and thermostat properties for visible zones."""
         items: list[dict[str, Any]] = DeviceProperties.list(0)
         for zone in features[DeviceFeatures.ZONES]:
-            items.extend(ThermostatProperties.list(zone[ZoneAttribute.NUM]))
+            if not zone.get(ZoneAttribute.IS_HIDDEN, False):
+                items.extend(ThermostatProperties.list(zone[ZoneAttribute.NUM]))
         return items
 
     def get_properties(
@@ -1190,6 +1191,8 @@ class AristonAPI:
         features: dict[str, Any],
         culture: str,
         use_cache: bool,
+        *,
+        retry_on_http_500: bool = True,
     ) -> Any:
         """Request a group of GALEVO properties."""
         return await self._async_post(
@@ -1201,6 +1204,7 @@ class AristonAPI:
                 "culture": culture,
             },
             timeout_seconds=90,
+            retry_on_http_500=retry_on_http_500,
         )
 
     async def _async_cached_property(
@@ -1237,7 +1241,7 @@ class AristonAPI:
         """Retry one property fresh, then cached on server error or timeout."""
         try:
             return await self._async_request_properties(
-                path, [item], features, culture, False
+                path, [item], features, culture, False, retry_on_http_500=False
             )
         except (ConnectionException, asyncio.TimeoutError) as error:
             if isinstance(error, ConnectionException) and error.args[:1] != (500,):
@@ -1254,7 +1258,7 @@ class AristonAPI:
         """Retry a pair, splitting on server error or timeout."""
         try:
             response = await self._async_request_properties(
-                path, chunk, features, culture, False
+                path, chunk, features, culture, False, retry_on_http_500=False
             )
         except (ConnectionException, asyncio.TimeoutError) as error:
             if isinstance(error, ConnectionException) and error.args[:1] != (500,):
@@ -1365,7 +1369,8 @@ class AristonAPI:
             group_query = ",".join(str(item.value) for item in group)
             try:
                 additional_items = await self._async_get(
-                    _menu_items_path(self.__api_url, gw_id, group_query)
+                    _menu_items_path(self.__api_url, gw_id, group_query),
+                    retry_on_http_500=False,
                 )
                 group_ids = _collect_menu_item_ids(additional_items or [], group)
                 group_queries = [group_query] if additional_items else []
@@ -1377,7 +1382,9 @@ class AristonAPI:
                         self.__api_url, gw_id, str(menu_item.value)
                     )
                     try:
-                        item_response = await self._async_get(item_path)
+                        item_response = await self._async_get(
+                            item_path, retry_on_http_500=False
+                        )
                     except ConnectionException as item_error:
                         _raise_unless_http_500(item_error)
                         incomplete = True
@@ -1844,6 +1851,8 @@ class AristonAPI:
         is_retry: bool = False,
         timeout_seconds: int = 30,
         rate_limit_retry: bool = False,
+        *,
+        retry_on_http_500: bool = True,
     ) -> Optional[dict[str, Any]]:
         """Async request with aiohttp"""
         self._raise_if_blocked(rate_limit_retry)
@@ -1894,6 +1903,8 @@ class AristonAPI:
                             body,
                             timeout_seconds,
                         )
+                    case 500 if not retry_on_http_500:
+                        raise ConnectionException(response.status)
                     case _:
                         if not is_retry:
                             await asyncio.sleep(5)
@@ -1912,11 +1923,21 @@ class AristonAPI:
             return None
 
     async def _async_post(
-        self, path: str, body: Any, timeout_seconds: int = 30
+        self,
+        path: str,
+        body: Any,
+        timeout_seconds: int = 30,
+        *,
+        retry_on_http_500: bool = True,
     ) -> Any:
         """Async POST request"""
         return await self.__async_request(
-            "POST", path, None, body, timeout_seconds=timeout_seconds
+            "POST",
+            path,
+            None,
+            body,
+            timeout_seconds=timeout_seconds,
+            retry_on_http_500=retry_on_http_500,
         )
 
     async def __async_handle_rate_limit(
@@ -1946,7 +1967,13 @@ class AristonAPI:
         raise self._rate_limit_exception(content)
 
     async def _async_get(
-        self, path: str, params: Optional[dict[str, Any]] = None
+        self,
+        path: str,
+        params: Optional[dict[str, Any]] = None,
+        *,
+        retry_on_http_500: bool = True,
     ) -> Any:
         """Async GET request"""
-        return await self.__async_request("GET", path, params, None)
+        return await self.__async_request(
+            "GET", path, params, None, retry_on_http_500=retry_on_http_500
+        )
