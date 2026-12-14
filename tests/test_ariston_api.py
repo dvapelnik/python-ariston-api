@@ -1,6 +1,7 @@
 """Tests for authenticated cloud API requests."""
 
 import asyncio
+import time
 import unittest
 from unittest.mock import AsyncMock, call, patch
 
@@ -70,12 +71,209 @@ class FakeAsyncContent:
 
 
 class FakeAsyncRateLimitedResponse(FakeAsyncResponse):
-    def __init__(self):
+    def __init__(self, retry_after=None):
         super().__init__(status_code=429, content=b"rate limited")
         self.content = FakeAsyncContent(b"rate limited")
+        self.headers = {"Retry-After": retry_after} if retry_after is not None else {}
 
 
 class AristonAPIRequestTests(unittest.TestCase):
+    def test_request_logs_redact_private_values_and_keep_json(self):
+        self.longMessage = False
+        private_value = "synthetic-private-value"
+        redacted = "[REDACTED]"
+        path = (
+            f"https://basic-user:{private_value}@example.test/api/remote/menuItems/gw-1"
+            f"?menuItems=349,348&auth%5Ftoken={private_value}&accountId=account-1"
+        )
+        params = {"Authorization": private_value, "culture": "en-US"}
+
+        def payload(value, coordinate):
+            return {
+                "token": value,
+                "account": {
+                    "email": value,
+                    "userName": value,
+                    "FirstName": value,
+                    "LastName": value,
+                    "postalCode": value,
+                    "Phone": value,
+                    "phoneNumber": value,
+                    "mobileNumber": value,
+                    "CountryCode": "PT",
+                    "CountryBounds": {
+                        "neLat": 2,
+                        "neLng": 3,
+                        "swLat": 0,
+                        "swLng": 1,
+                        "markerLat": 1,
+                        "markerLng": 2,
+                    },
+                    "loc": {
+                        "city": 42,
+                        "cityName": value,
+                        "adm1Name": value,
+                        "adm2Name": value,
+                        "postalCode": value,
+                        "lat": coordinate,
+                        "lng": coordinate,
+                    },
+                    "accountId": "account-1",
+                },
+                "items": [
+                    {
+                        "ar.authToken": value,
+                        "Refresh-Token": value,
+                        "access_token": value,
+                        "password": value,
+                        "clientSecret": value,
+                        "Set-Cookie": value,
+                        "gatewayId": "gw-1",
+                        "deviceId": "device-1",
+                        "tokenType": "Bearer",
+                        "temperatures": [20, 21],
+                        "geofenceConfig": {"lat": coordinate, "lng": coordinate},
+                    }
+                ],
+            }
+
+        for is_async in (False, True):
+            with self.subTest(is_async=is_async):
+                api = AristonAPI("user", "password")
+                response = payload(private_value, 9.8125)
+                session = FakeAsyncSession(FakeAsyncResponse(response))
+                with (
+                    self.assertLogs("ariston.ariston_api", level="DEBUG") as logs,
+                    patch(
+                        "ariston.ariston_api.requests.request",
+                        return_value=FakeResponse(response),
+                    ) as request,
+                    patch(
+                        "ariston.ariston_api.aiohttp.ClientSession", return_value=session
+                    ),
+                ):
+                    if is_async:
+                        result = asyncio.run(api._async_get(path, params))
+                        request_args, request_kwargs = session.calls[0]
+                    else:
+                        result = api._get(path, params)
+                        request_args, request_kwargs = request.call_args
+
+                self.assertTrue(
+                    result is response and result == payload(private_value, 9.8125)
+                )
+                self.assertTrue(
+                    request_args[1] == path and request_kwargs["params"] == params
+                )
+                log_output = "\n".join(logs.output)
+                self.assertNotIn(
+                    private_value, log_output, "Private value appeared in debug logs"
+                )
+                self.assertNotIn(
+                    "basic-user", log_output, "URL user appeared in debug logs"
+                )
+                self.assertIn("menuItems=349,348", log_output)
+                self.assertIn("accountId=account-1", log_output)
+                self.assertIn("auth%5Ftoken=[REDACTED]", log_output)
+                self.assertIn("'culture': 'en-US'", log_output)
+                self.assertIn(
+                    f"Response {payload(redacted, redacted)}",
+                    log_output,
+                    "The JSON log did not preserve the expected fields and redactions",
+                )
+
+    def test_async_http_status_log_redacts_private_url_values(self):
+        self.longMessage = False
+        private_value = "synthetic-private-value"
+        api = AristonAPI("user", "password")
+        endpoint = "https://example.test/api/remote/plants/gw-1"
+        path = f"{endpoint}?token={private_value}&accountId=account-1"
+        session = FakeAsyncSession(FakeAsyncResponse(status_code=404))
+        with (
+            self.assertLogs("ariston.ariston_api", level="DEBUG") as logs,
+            patch("ariston.ariston_api.aiohttp.ClientSession", return_value=session),
+        ):
+            self.assertIsNone(asyncio.run(api._async_get(path)))
+
+        log_output = "\n".join(logs.output)
+        self.assertNotIn(private_value, log_output, "Private URL value appeared in logs")
+        self.assertIn(
+            f"HTTP 404 for GET {endpoint}?token=[REDACTED]&accountId=account-1",
+            log_output,
+        )
+
+    def test_async_non_json_response_hides_headers_in_exception(self):
+        private_token = "synthetic-private-token"
+        private_cookie = "synthetic-private-cookie"
+        path = "https://example.test/api/remote/plants"
+        error = aiohttp.ContentTypeError(
+            request_info=aiohttp.RequestInfo(
+                path, "GET", {"ar.authToken": private_token}, path
+            ),
+            history=(),
+            status=200,
+            message="Unexpected content type",
+            headers={"Set-Cookie": private_cookie},
+        )
+        response = FakeAsyncResponse(content=b"<html>")
+        response.json = AsyncMock(side_effect=error)
+        api = AristonAPI("user", "password")
+        with patch(
+            "ariston.ariston_api.aiohttp.ClientSession",
+            return_value=FakeAsyncSession(response),
+        ):
+            request = api._async_get(path)
+            with self.assertRaises(ConnectionException) as raised:
+                asyncio.run(request)
+
+        message = str(raised.exception)
+        self.assertIn("not JSON", message)
+        output = f"{message} {raised.exception!r}"
+        self.assertTrue(
+            private_token not in output and private_cookie not in output,
+            "Private headers appeared in the error",
+        )
+        self.assertTrue(
+            raised.exception.__cause__ is None and raised.exception.__context__ is None,
+            "The original error with private headers was retained",
+        )
+
+    def test_rate_limit_exception_representation_hides_response_body(self):
+        self.longMessage = False
+        content = b"synthetic-private-value"
+        for is_async in (False, True):
+            with self.subTest(is_async=is_async):
+                api = AristonAPI("user", "password")
+                response = FakeAsyncRateLimitedResponse()
+                response.content = FakeAsyncContent(content)
+                with (
+                    patch(
+                        "ariston.ariston_api.requests.request",
+                        return_value=FakeResponse(status_code=429, content=content),
+                    ),
+                    patch(
+                        "ariston.ariston_api.aiohttp.ClientSession",
+                        return_value=FakeAsyncSession(response),
+                    ),
+                    self.assertRaises(ConnectionException) as error,
+                ):
+                    if is_async:
+                        asyncio.run(api.async_get_detailed_devices())
+                    else:
+                        api.get_detailed_devices()
+
+                for message in (str(error.exception), repr(error.exception)):
+                    self.assertNotIn(
+                        content.decode(), message, "Private body appeared in the error"
+                    )
+                    self.assertIn("429", message)
+                self.assertEqual(
+                    error.exception.args[1],
+                    content if is_async else content.decode(),
+                    "The exception did not retain the original rate-limit response body",
+                )
+                self.assertGreater(error.exception.retry_after, 0)
+
     def test_login_token_is_sent_with_followup_request(self):
         api = AristonAPI(
             "user@example.com",
@@ -600,32 +798,17 @@ class AristonAPIRequestTests(unittest.TestCase):
 
     def test_menu_items_cache_supported_ids_and_recover_on_500_or_550(self):
         expected = [124, 119, 349, 348, 337, 340, 341]
-        expected_requests = [
-            "124,119",
-            "123,125,115",
-            "349,348",
-            "337,340,341",
-            "127",
-            "124,119,349,348,337,340,341",
-            "124,119,349,348,337,340,341",
-            "124,119",
-            "123,125,115",
-            "349,348",
-            "337,340,341",
-            "127",
-            "124,119",
-            "349,348",
-            "337,340,341",
-            "124,119",
-            "349,348",
-            "124,119",
-            "123,125,115",
-            "349,348",
-            "337,340,341",
-            "127",
-            "124,119",
-            "349,348",
-            "337,340,341",
+        discovery = ["124,119", "123,125,115", "349,348", "337,340,341", "127"]
+        combined = "124,119,349,348,337,340,341"
+        grouped = ["124,119", "349,348", "337,340,341"]
+        expected_polls = [
+            discovery,
+            [combined],
+            [combined],  # fails: grouped mode, discovery waits for the next poll
+            discovery,
+            grouped,
+            ["124,119", "349,348"],  # fails: the grouped cache is kept
+            grouped,
         ]
 
         def run_case(is_async, failure_status):
@@ -640,45 +823,53 @@ class AristonAPIRequestTests(unittest.TestCase):
                 requests.append(requested)
                 if requested in ("123,125,115", "127"):
                     return []
-                if fail_combined and requested == "124,119,349,348,337,340,341":
+                if fail_combined and requested == combined:
                     raise ConnectionException(failure_status)
                 if fail_group_once and requested == "349,348":
                     fail_group_once = False
                     raise ConnectionException(failure_status)
                 return [{"id": int(item_id)} for item_id in requested.split(",")]
 
-            if not is_async:
-                with patch.object(api, "_get", side_effect=handle):
-                    results = [api.get_menu_items("gw-1", include_hybrid_items=True)]
-                    results.append(api.get_menu_items("gw-1", include_hybrid_items=True))
-                    fail_combined = True
-                    results.append(api.get_menu_items("gw-1", include_hybrid_items=True))
-                    results.append(api.get_menu_items("gw-1", include_hybrid_items=True))
-                    fail_group_once = True
-                    results.append(api.get_menu_items("gw-1", include_hybrid_items=True))
-                    results.append(api.get_menu_items("gw-1", include_hybrid_items=True))
-            else:
-                async def async_handle(path, *, retry_on_http_500=True):
-                    return handle(path)
+            async def async_handle(path, *, retry_on_http_500=True):
+                return handle(path)
 
-                async def exercise():
-                    nonlocal fail_combined, fail_group_once
-                    with patch.object(api, "_async_get", new=AsyncMock(side_effect=async_handle)):
-                        out = [await api.async_get_menu_items("gw-1", include_hybrid_items=True)]
-                        out.append(await api.async_get_menu_items("gw-1", include_hybrid_items=True))
-                        fail_combined = True
-                        out.append(await api.async_get_menu_items("gw-1", include_hybrid_items=True))
-                        out.append(await api.async_get_menu_items("gw-1", include_hybrid_items=True))
-                        fail_group_once = True
-                        out.append(await api.async_get_menu_items("gw-1", include_hybrid_items=True))
-                        out.append(await api.async_get_menu_items("gw-1", include_hybrid_items=True))
-                        return out
+            def poll():
+                requests.clear()
+                try:
+                    if is_async:
+                        result = asyncio.run(
+                            api.async_get_menu_items("gw-1", include_hybrid_items=True)
+                        )
+                    else:
+                        result = api.get_menu_items("gw-1", include_hybrid_items=True)
+                except ConnectionException as error:
+                    result = error
+                return list(requests), result
 
-                results = asyncio.run(exercise())
+            polls = []
+            with patch.object(api, "_get", side_effect=handle), patch.object(
+                api, "_async_get", new=AsyncMock(side_effect=async_handle)
+            ):
+                polls.append(poll())
+                polls.append(poll())
+                fail_combined = True
+                polls.append(poll())
+                polls.append(poll())
+                polls.append(poll())
+                self.assertNotIn("gw-1", api._hybrid_menu_items_expires_at)
+                fail_group_once = True
+                polls.append(poll())
+                self.assertEqual(api._hybrid_menu_items["gw-1"], tuple(grouped))
+                self.assertIn("gw-1", api._hybrid_menu_items_expires_at)
+                polls.append(poll())
 
-            for result in results:
-                self.assertEqual([item["id"] for item in result], expected)
-            self.assertEqual(requests, expected_requests)
+            self.assertEqual([sent for sent, _ in polls], expected_polls)
+            for index, (_, result) in enumerate(polls):
+                if index in (2, 5):
+                    self.assertIsInstance(result, ConnectionException)
+                    self.assertEqual(result.args[0], failure_status)
+                else:
+                    self.assertEqual([item["id"] for item in result], expected)
             self.assertIn("gw-1", api._hybrid_menu_grouped_mode)
 
         for is_async in (False, True):
@@ -686,69 +877,372 @@ class AristonAPIRequestTests(unittest.TestCase):
                 with self.subTest(is_async=is_async, failure_status=failure_status):
                     run_case(is_async, failure_status)
 
-    def test_grouped_menu_mode_expires_and_tries_the_combined_request_again(self):
+    def _run_grouped_menu_probe(self, is_async, probe_result):
+        """Enter grouped mode, let its period end, then poll three times.
+
+        probe_result is what the combined request does when it is probed: None to
+        succeed, an HTTP status to fail with, or "empty" to return no items.
+        Returns the API, the requests of each poll and the result of each poll.
+        """
+        groups = ["123,125,115", "349,348", "337,340,341", "127"]
+        combined_query = "124,119," + ",".join(groups)
+        api = AristonAPI("user", "password", api_url="https://example.test/api/")
+        requests = []
+        combined_answer = None
+
+        def handle(path):
+            requested = path.split("menuItems=", 1)[1]
+            requests.append(requested)
+            if requested == combined_query and combined_answer == "empty":
+                return []
+            if requested == combined_query and combined_answer is not None:
+                raise ConnectionException(combined_answer)
+            return [{"id": int(item_id)} for item_id in requested.split(",")]
+
+        async def async_handle(path, *, retry_on_http_500=True):
+            return handle(path)
+
+        def poll():
+            requests.clear()
+            try:
+                if is_async:
+                    result = asyncio.run(
+                        api.async_get_menu_items("gw-1", include_hybrid_items=True)
+                    )
+                else:
+                    result = api.get_menu_items("gw-1", include_hybrid_items=True)
+            except ConnectionException as error:
+                result = error
+            return list(requests), result
+
+        with patch.object(api, "_get", side_effect=handle), patch.object(
+            api, "_async_get", new=AsyncMock(side_effect=async_handle)
+        ):
+            poll()  # discovery
+            combined_answer = 500
+            poll()  # combined request fails: grouped mode starts
+            sent, _ = poll()
+            self.assertEqual(sent, ["124,119", *groups])
+            self.assertIn("gw-1", api._hybrid_menu_grouped_mode)
+
+            combined_answer = probe_result
+            api._hybrid_menu_grouped_mode["gw-1"] = 0.0  # the period is over
+            polls = [poll(), poll(), poll()]
+
+        return api, combined_query, ["124,119", *groups], polls
+
+    def test_grouped_menu_mode_ends_after_a_successful_combined_probe(self):
+        for is_async in (False, True):
+            with self.subTest(is_async=is_async):
+                api, combined_query, _, polls = self._run_grouped_menu_probe(
+                    is_async, None
+                )
+                expected_ids = [int(item_id) for item_id in combined_query.split(",")]
+                for sent, result in polls:
+                    self.assertEqual(sent, [combined_query])
+                    self.assertEqual([item["id"] for item in result], expected_ids)
+                self.assertNotIn("gw-1", api._hybrid_menu_grouped_mode)
+                self.assertNotIn("gw-1", api._hybrid_menu_combined_queries)
+
+    def test_failed_combined_probe_keeps_the_working_grouped_queries(self):
+        # 504 is the regression case: it is not one of the statuses (500/550)
+        # that invalidate the menu cache, so nothing would restore the groups.
+        for is_async in (False, True):
+            for status in (504, 500, 550, 429):
+                with self.subTest(is_async=is_async, status=status):
+                    api, combined_query, grouped, polls = (
+                        self._run_grouped_menu_probe(is_async, status)
+                    )
+                    expected_ids = [
+                        int(item_id) for item_id in combined_query.split(",")
+                    ]
+
+                    probe_sent, probe_error = polls[0]
+                    self.assertEqual(probe_sent, [combined_query])
+                    self.assertIsInstance(probe_error, ConnectionException)
+                    self.assertEqual(probe_error.args[0], status)
+
+                    # Later polls use the grouped queries, without a new probe.
+                    for sent, result in polls[1:]:
+                        self.assertEqual(sent, grouped)
+                        self.assertEqual(
+                            [item["id"] for item in result], expected_ids
+                        )
+                    self.assertEqual(api._hybrid_menu_items["gw-1"], tuple(grouped))
+                    self.assertGreater(
+                        api._hybrid_menu_grouped_mode["gw-1"], time.time()
+                    )
+
+    def test_failed_combined_probe_is_followed_by_a_grouped_poll(self):
+        # With 30 minutes or more between two polls, every poll is already due
+        # for a probe by the clock alone. A persistent 504 on the combined
+        # request must still leave every second poll to the grouped queries.
+        groups = ["123,125,115", "349,348", "337,340,341", "127"]
+        combined_query = "124,119," + ",".join(groups)
+        grouped = ["124,119", *groups]
+        expected_ids = [int(item_id) for item_id in combined_query.split(",")]
+
+        for is_async in (False, True):
+            for minutes_between_polls in (30, 45, 180):
+                with self.subTest(
+                    is_async=is_async, minutes_between_polls=minutes_between_polls
+                ):
+                    api = AristonAPI(
+                        "user", "password", api_url="https://example.test/api/"
+                    )
+                    requests = []
+                    combined_status = None
+                    now = 1_000_000.0
+
+                    def handle(path):
+                        requested = path.split("menuItems=", 1)[1]
+                        requests.append(requested)
+                        if requested == combined_query and combined_status:
+                            raise ConnectionException(combined_status)
+                        return [
+                            {"id": int(item_id)} for item_id in requested.split(",")
+                        ]
+
+                    async def async_handle(path, *, retry_on_http_500=True):
+                        return handle(path)
+
+                    def poll():
+                        requests.clear()
+                        try:
+                            if is_async:
+                                result = asyncio.run(
+                                    api.async_get_menu_items(
+                                        "gw-1", include_hybrid_items=True
+                                    )
+                                )
+                            else:
+                                result = api.get_menu_items(
+                                    "gw-1", include_hybrid_items=True
+                                )
+                        except ConnectionException as error:
+                            result = error
+                        return list(requests), result
+
+                    with patch.object(api, "_get", side_effect=handle), patch.object(
+                        api, "_async_get", new=AsyncMock(side_effect=async_handle)
+                    ), patch(
+                        "ariston.ariston_api.time.time", side_effect=lambda: now
+                    ):
+                        poll()  # discovery
+                        combined_status = 500
+                        poll()  # combined request fails: grouped mode starts
+                        combined_status = 504
+                        polls = []
+                        for _ in range(6):
+                            now += minutes_between_polls * 60
+                            polls.append(poll())
+
+                    # The first poll after the failure is the grouped discovery.
+                    self.assertEqual(polls[0][0], grouped)
+                    for index, (sent, result) in enumerate(polls[1:], start=1):
+                        if index % 2:
+                            self.assertEqual(sent, [combined_query], index)
+                            self.assertIsInstance(result, ConnectionException)
+                            self.assertEqual(result.args[0], 504)
+                        else:
+                            self.assertEqual(sent, grouped, index)
+                            self.assertEqual(
+                                [item["id"] for item in result], expected_ids
+                            )
+                    self.assertEqual(api._hybrid_menu_items["gw-1"], tuple(grouped))
+
+    def test_empty_combined_probe_keeps_the_working_grouped_queries(self):
+        for is_async in (False, True):
+            with self.subTest(is_async=is_async):
+                api, combined_query, grouped, polls = self._run_grouped_menu_probe(
+                    is_async, "empty"
+                )
+                expected_ids = [int(item_id) for item_id in combined_query.split(",")]
+                self.assertEqual(polls[0][0], [combined_query, *grouped])
+                for sent, result in polls[1:]:
+                    self.assertEqual(sent, grouped)
+                for _, result in polls:
+                    self.assertEqual([item["id"] for item in result], expected_ids)
+                self.assertEqual(api._hybrid_menu_items["gw-1"], tuple(grouped))
+
+    def test_grouped_menu_cache_is_kept_unchanged_on_429(self):
+        grouped = ("124,119", "349,348")
+        for is_async in (False, True):
+            with self.subTest(is_async=is_async):
+                api = AristonAPI("user", "password", api_url="https://example.test/api/")
+                failure = None
+
+                def handle(path):
+                    requested = path.split("menuItems=", 1)[1]
+                    if failure is not None and requested in (
+                        "124,119,349,348",
+                        "349,348",
+                    ):
+                        raise failure
+                    if requested in ("123,125,115", "337,340,341", "127"):
+                        return []
+                    return [{"id": int(item_id)} for item_id in requested.split(",")]
+
+                async def async_handle(path, *, retry_on_http_500=True):
+                    return handle(path)
+
+                def poll():
+                    if is_async:
+                        return asyncio.run(
+                            api.async_get_menu_items("gw-1", include_hybrid_items=True)
+                        )
+                    return api.get_menu_items("gw-1", include_hybrid_items=True)
+
+                with patch.object(api, "_get", side_effect=handle), patch.object(
+                    api, "_async_get", new=AsyncMock(side_effect=async_handle)
+                ):
+                    poll()  # discovery
+                    failure = ConnectionException(500)
+                    with self.assertRaises(ConnectionException):
+                        poll()  # the combined request fails: grouped mode starts
+                    failure = None
+                    poll()  # discovery in grouped mode
+                    self.assertEqual(api._hybrid_menu_items["gw-1"], grouped)
+                    failure = ConnectionException(429, b"Requests are blocked")
+                    with self.assertRaises(ConnectionException) as raised:
+                        poll()
+
+                self.assertEqual(raised.exception.args[0], 429)
+                self.assertEqual(api._hybrid_menu_items["gw-1"], grouped)
+                self.assertNotIn("gw-1", api._hybrid_menu_items_expires_at)
+
+    def test_grouped_menu_cache_survives_failed_discovery_after_expiry(self):
+        grouped = ("124,119", "349,348")
+        for is_async in (False, True):
+            with self.subTest(is_async=is_async):
+                api = AristonAPI("user", "password", api_url="https://example.test/api/")
+                requests = []
+                failing = set()
+
+                def handle(path):
+                    requested = path.split("menuItems=", 1)[1]
+                    requests.append(requested)
+                    if requested in failing:
+                        raise ConnectionException(550)
+                    if requested in ("123,125,115", "337,340,341", "127"):
+                        return []
+                    return [{"id": int(item_id)} for item_id in requested.split(",")]
+
+                async def async_handle(path, *, retry_on_http_500=True):
+                    return handle(path)
+
+                def poll():
+                    requests.clear()
+                    if is_async:
+                        return asyncio.run(
+                            api.async_get_menu_items("gw-1", include_hybrid_items=True)
+                        )
+                    return api.get_menu_items("gw-1", include_hybrid_items=True)
+
+                with patch.object(api, "_get", side_effect=handle), patch.object(
+                    api, "_async_get", new=AsyncMock(side_effect=async_handle)
+                ):
+                    poll()  # discovery
+                    failing = {"124,119,349,348"}
+                    with self.assertRaises(ConnectionException):
+                        poll()  # the combined request fails: grouped mode starts
+                    failing = set()
+                    poll()  # discovery in grouped mode
+                    self.assertEqual(api._hybrid_menu_items["gw-1"], grouped)
+
+                    failing = {"349,348"}  # a persistent 550
+                    with self.assertRaises(ConnectionException):
+                        poll()
+                    api._hybrid_menu_items_expires_at["gw-1"] = 0.0
+                    with self.assertRaises(ConnectionException):
+                        poll()  # discovery after expiry fails
+                    self.assertEqual(
+                        requests, ["124,119", "123,125,115", "349,348"]
+                    )
+                    self.assertEqual(api._hybrid_menu_items["gw-1"], grouped)
+                    self.assertGreater(
+                        api._hybrid_menu_items_expires_at["gw-1"], time.time()
+                    )
+
+                    with self.assertRaises(ConnectionException):
+                        poll()  # the kept cache, not another discovery
+                    self.assertEqual(requests, list(grouped))
+
+                    failing = set()
+                    api._hybrid_menu_items_expires_at["gw-1"] = 0.0
+                    poll()  # discovery after expiry succeeds
+                    self.assertEqual(api._hybrid_menu_items["gw-1"], grouped)
+                    self.assertNotIn("gw-1", api._hybrid_menu_items_expires_at)
+
+    def test_combined_probe_works_with_explicit_optional_groups(self):
         groups = MenuItemNames.hp_sys_groups()
         group_query = ",".join(str(item.value) for item in groups[0])
         combined_query = f"124,119,{group_query}"
 
-        def run_case(is_async, combined_fails_again):
-            api = AristonAPI("user", "password", api_url="https://example.test/api/")
-            requests = []
-            fail_combined = False
-
-            def handle(path):
-                requested = path.split("menuItems=", 1)[1]
-                requests.append(requested)
-                if fail_combined and requested == combined_query:
-                    raise ConnectionException(500)
-                return [{"id": int(item_id)} for item_id in requested.split(",")]
-
-            async def async_handle(path, *, retry_on_http_500=True):
-                return handle(path)
-
-            def call():
-                if is_async:
-                    return asyncio.run(
-                        api.async_get_menu_items("gw-1", optional_groups=groups)
-                    )
-                return api.get_menu_items("gw-1", optional_groups=groups)
-
-            with patch.object(api, "_get", side_effect=handle), patch.object(
-                api, "_async_get", new=AsyncMock(side_effect=async_handle)
-            ):
-                call()  # discovery
-                fail_combined = True
-                call()  # combined request fails: grouped mode starts
-                call()  # grouped mode
-                self.assertIn("gw-1", api._hybrid_menu_grouped_mode)
-                requests.clear()
-
-                fail_combined = combined_fails_again
-                api._hybrid_menu_grouped_mode["gw-1"] = 0.0
-                expired = call()
-                after = call()
-
-            expected_ids = [int(item_id) for item_id in combined_query.split(",")]
-            self.assertEqual([item["id"] for item in expired], expected_ids)
-            self.assertEqual([item["id"] for item in after], expected_ids)
-            if combined_fails_again:
-                self.assertEqual(
-                    requests,
-                    [combined_query, "124,119", group_query, "124,119", group_query],
-                )
-                self.assertIn("gw-1", api._hybrid_menu_grouped_mode)
-                self.assertGreater(api._hybrid_menu_grouped_mode["gw-1"], 0.0)
-            else:
-                self.assertEqual(requests, [combined_query, combined_query])
-                self.assertNotIn("gw-1", api._hybrid_menu_grouped_mode)
-                self.assertNotIn("gw-1", api._hybrid_menu_combined_queries)
-
         for is_async in (False, True):
-            for combined_fails_again in (False, True):
-                with self.subTest(
-                    is_async=is_async, combined_fails_again=combined_fails_again
+            with self.subTest(is_async=is_async):
+                api = AristonAPI("user", "password", api_url="https://example.test/api/")
+                requests = []
+                combined_status = None
+
+                def handle(path):
+                    requested = path.split("menuItems=", 1)[1]
+                    requests.append(requested)
+                    if requested == combined_query and combined_status:
+                        raise ConnectionException(combined_status)
+                    return [{"id": int(item_id)} for item_id in requested.split(",")]
+
+                async def async_handle(path, *, retry_on_http_500=True):
+                    return handle(path)
+
+                def poll(optional_groups=groups):
+                    requests.clear()
+                    try:
+                        if is_async:
+                            asyncio.run(
+                                api.async_get_menu_items(
+                                    "gw-1", optional_groups=optional_groups
+                                )
+                            )
+                        else:
+                            api.get_menu_items("gw-1", optional_groups=optional_groups)
+                    except ConnectionException:
+                        pass
+                    return list(requests)
+
+                with patch.object(api, "_get", side_effect=handle), patch.object(
+                    api, "_async_get", new=AsyncMock(side_effect=async_handle)
                 ):
-                    run_case(is_async, combined_fails_again)
+                    poll()  # discovery
+                    combined_status = 500
+                    poll()  # combined request fails: grouped mode starts
+                    self.assertEqual(poll(), ["124,119", group_query])
+
+                    # A failed probe is followed by a grouped poll.
+                    combined_status = 504
+                    api._hybrid_menu_grouped_mode["gw-1"] = 0.0
+                    self.assertEqual(poll(), [combined_query])
+                    self.assertEqual(poll(), ["124,119", group_query])
+
+                    # A request for other groups drops the pending probe state.
+                    api._hybrid_menu_grouped_mode["gw-1"] = 0.0
+                    self.assertEqual(poll(), [combined_query])
+                    self.assertIn("gw-1", api._hybrid_menu_probe_pending)
+                    poll(MenuItemNames.hybrid_groups())
+                    self.assertNotIn("gw-1", api._hybrid_menu_probe_pending)
+                    self.assertNotIn("gw-1", api._hybrid_menu_grouped_mode)
+
+                    # A successful probe ends grouped mode.
+                    combined_status = None
+                    poll()  # discovery for the heat pump groups again
+                    combined_status = 500
+                    poll()
+                    poll()
+                    combined_status = None
+                    api._hybrid_menu_grouped_mode["gw-1"] = 0.0
+                    self.assertEqual(poll(), [combined_query])
+                    self.assertEqual(poll(), [combined_query])
+                    self.assertNotIn("gw-1", api._hybrid_menu_grouped_mode)
 
     def test_incomplete_menu_discovery_expires_and_recovers_skipped_id(self):
         for is_async in (False, True):
@@ -834,6 +1328,15 @@ class AristonAPIRequestTests(unittest.TestCase):
                     (["C"], False),
                 ],
             ),
+            (
+                "single property",
+                ConnectionException(500),
+                [{"id": "PlantMode", "zn": 0}],
+                [
+                    (["PlantMode"], False),
+                    (["PlantMode"], True),
+                ],
+            ),
         )
 
         for scenario, failure, items, expected_requests in scenarios:
@@ -872,19 +1375,19 @@ class AristonAPIRequestTests(unittest.TestCase):
                 self.assertEqual(result["features"], features)
                 self.assertEqual(requests, expected_requests)
 
-    def test_async_properties_splits_failing_pair_and_retries_cached_single(self):
+    def test_async_properties_splits_failing_chunks_and_retries_cached_single(self):
         api = AristonAPI("user", "password")
         features = {DeviceFeatures.ZONES: []}
-        items = [{"id": name, "zn": 0} for name in ("A", "B", "C", "D")]
+        items = [{"id": str(index), "zn": 0} for index in range(12)]
         requests = []
 
         def respond(_method, _path, *, json, **kwargs):
-            requested = [item["id"] for item in json["items"]]
+            requested = json["items"]
             use_cache = json["useCache"]
             requests.append((requested, use_cache))
-            if len(requested) > 2 or requested == ["A", "B"]:
+            if requested in (items, items[:8], items[:4], items[:2]):
                 return FakeAsyncResponse(status_code=500)
-            if requested == ["B"] and (
+            if requested == items[1:2] and (
                 not use_cache or requests.count((requested, True)) == 1
             ):
                 return FakeAsyncResponse(status_code=500)
@@ -908,75 +1411,134 @@ class AristonAPIRequestTests(unittest.TestCase):
             (requests, sleep.await_args_list),
             (
                 [
-                    (["A", "B", "C", "D"], False),
-                    (["A", "B", "C", "D"], False),
-                    (["A", "B"], False),
-                    (["A"], False),
-                    (["B"], False),
-                    (["B"], True),
-                    (["B"], True),
-                    (["C", "D"], False),
+                    (items, False),
+                    (items[:8], False),
+                    (items[:4], False),
+                    (items[:2], False),
+                    (items[:1], False),
+                    (items[1:2], False),
+                    (items[1:2], True),
+                    (items[1:2], True),
+                    (items[2:4], False),
+                    (items[4:8], False),
+                    (items[8:], False),
                 ],
-                [call(5), call(5)],
+                [call(5)],
             ),
         )
         self.assertEqual(client.call_count, len(requests))
         for request in client.call_args_list:
             self.assertEqual(request.kwargs["timeout"].total, 90)
 
-    def test_async_properties_retries_batch_after_transient_http_500(self):
-        api = AristonAPI("user", "password")
-        features = {DeviceFeatures.ZONES: []}
-        items = [{"id": name, "zn": 0} for name in ("A", "B", "C")]
-        requests = []
-
-        def respond(_method, _path, *, json, **kwargs):
-            requests.append(json["items"])
-            if len(requests) == 1:
-                return FakeAsyncResponse(status_code=500)
-            return FakeAsyncResponse({"features": features, "items": json["items"]})
-
-        session = FakeAsyncSession(None)
-        with (
-            patch.object(api, "get_items", return_value=items),
-            patch.object(session, "request", new=AsyncMock(side_effect=respond)),
-            patch("ariston.ariston_api.aiohttp.ClientSession", return_value=session),
-            patch("ariston.ariston_api.asyncio.sleep", new=AsyncMock()) as sleep,
+    def test_async_properties_uses_chunks_after_full_batch_failure(self):
+        for size, failure in (
+            (34, "persistent HTTP 500"),
+            (44, "persistent HTTP 500"),
+            (44, "transient HTTP 500"),
+            (44, "timeout"),
         ):
-            result = asyncio.run(
-                api.async_get_properties("gw-1", features, "en", "si")
-            )
+            with self.subTest(size=size, failure=failure):
+                api = AristonAPI("user", "password")
+                features = {DeviceFeatures.ZONES: []}
+                items = [{"id": str(index), "zn": 0} for index in range(size)]
+                requests = []
 
-        self.assertEqual(result, {"features": features, "items": items})
-        self.assertEqual((requests, sleep.await_args_list), ([items, items], [call(5)]))
+                def respond(_method, _path, *, json, **kwargs):
+                    requested = json["items"]
+                    requests.append((requested, json["useCache"]))
+                    if len(requested) > 8:
+                        if failure == "timeout":
+                            raise asyncio.TimeoutError()
+                        if failure == "persistent HTTP 500" or len(requests) == 1:
+                            return FakeAsyncResponse(status_code=500)
+                    return FakeAsyncResponse({"features": features, "items": requested})
 
-    def test_async_properties_stops_fallback_chunks_after_http_429(self):
-        api = AristonAPI("user", "password")
+                session = FakeAsyncSession(None)
+                with (
+                    patch.object(api, "get_items", return_value=items),
+                    patch.object(session, "request", new=AsyncMock(side_effect=respond)),
+                    patch(
+                        "ariston.ariston_api.aiohttp.ClientSession", return_value=session
+                    ),
+                    patch("ariston.ariston_api.asyncio.sleep", new=AsyncMock()) as sleep,
+                ):
+                    result = asyncio.run(
+                        api.async_get_properties("gw-1", features, "en", "si")
+                    )
+
+                self.assertEqual(result, {"features": features, "items": items})
+                self.assertEqual(
+                    requests,
+                    [(items, False)]
+                    + [(items[index : index + 8], False) for index in range(0, size, 8)],
+                )
+                sleep.assert_not_awaited()
+
+    def test_async_properties_stops_on_http_429(self):
         features = {DeviceFeatures.ZONES: []}
-        items = [{"id": name, "zn": 0} for name in ("A", "B", "C", "D")]
-        requests = []
-
-        def respond(_method, _path, *, json, **kwargs):
-            requests.append(json["items"])
-            if json["items"] == items:
-                return FakeAsyncResponse(status_code=500)
-            return FakeAsyncRateLimitedResponse()
-
-        session = FakeAsyncSession(None)
-        with (
-            patch.object(api, "get_items", return_value=items),
-            patch.object(session, "request", new=AsyncMock(side_effect=respond)),
-            patch("ariston.ariston_api.aiohttp.ClientSession", return_value=session),
-            patch("ariston.ariston_api.asyncio.sleep", new=AsyncMock()) as sleep,
-            self.assertRaises(ConnectionException) as error,
+        items = [{"id": str(index), "zn": 0} for index in range(24)]
+        batches = [items, items[:8], items[8:16], items[16:]]
+        for rate_limit_index, retry_after, body_error, expected_cooldown in (
+            (0, "10", None, 11),
+            (2, "10", None, 11),
+            (2, "10", asyncio.TimeoutError, 11),
+            (2, "10", aiohttp.ClientPayloadError, 11),
+            (2, None, None, 60),
         ):
-            asyncio.run(api.async_get_properties("gw-1", features, "en", "si"))
+            with self.subTest(
+                rate_limit_index=rate_limit_index,
+                retry_after=retry_after,
+                body_error=body_error,
+            ):
+                api = AristonAPI("user", "password")
+                requests = []
+                now = 100.0
 
-        self.assertEqual(error.exception.args, (429, b"rate limited"))
-        self.assertGreater(error.exception.retry_after, 0)
-        self.assertEqual(
-            (requests, sleep.await_args_list), ([items, items, items[:2]], [call(5)])
-        )
+                def respond(method, _path, *, json, **kwargs):
+                    self.assertEqual(method, "POST")
+                    requested = json["items"]
+                    requests.append(requested)
+                    if len(requests) - 1 == rate_limit_index:
+                        response = FakeAsyncRateLimitedResponse(retry_after)
+                        if body_error is not None:
+                            response.content.read = AsyncMock(side_effect=body_error)
+                        return response
+                    if len(requests) == 1:
+                        return FakeAsyncResponse(status_code=500)
+                    return FakeAsyncResponse({"items": requested})
+
+                async def advance_time(seconds):
+                    nonlocal now
+                    now += seconds
+
+                session = FakeAsyncSession(None)
+                with (
+                    patch.object(api, "get_items", return_value=items),
+                    patch.object(session, "request", new=AsyncMock(side_effect=respond)),
+                    patch(
+                        "ariston.ariston_api.aiohttp.ClientSession", return_value=session
+                    ),
+                    patch("ariston.ariston_api.time.time", side_effect=lambda: now),
+                    patch(
+                        "ariston.ariston_api.asyncio.sleep",
+                        new=AsyncMock(side_effect=advance_time),
+                    ) as sleep,
+                ):
+                    properties = api.async_get_properties("gw-1", features, "en", "si")
+                    with self.assertRaises(ConnectionException) as error:
+                        asyncio.run(properties)
+                    devices = api.async_get_detailed_devices()
+                    with self.assertRaises(ConnectionException) as sibling_error:
+                        asyncio.run(devices)
+
+                self.assertEqual(
+                    error.exception.args, (429, b"" if body_error else b"rate limited")
+                )
+                self.assertEqual(error.exception.retry_after, expected_cooldown)
+                self.assertEqual(sibling_error.exception.args[0], 429)
+                self.assertEqual(sibling_error.exception.retry_after, expected_cooldown)
+                self.assertEqual(requests, batches[: rate_limit_index + 1])
+                sleep.assert_not_awaited()
 
     def test_async_consumptions_settings_retries_http_500(self):
         api = AristonAPI("user", "password")
@@ -1013,22 +1575,27 @@ class AristonAPIRequestTests(unittest.TestCase):
             requests = [(body["items"], body["useCache"]) for body in bodies]
             return error.exception, requests, sleep.await_args_list
 
-        with self.assertLogs("ariston.ariston_api", level="WARNING") as logs:
+        with self.assertLogs("ariston.ariston_api", level="DEBUG") as logs:
             server_error, server_calls, server_waits = exercise(500)
         self.assertEqual(server_error.args, (500,))
         self.assertIn("property A also failed with cache", logs.output[-1])
+        self.assertTrue(
+            any(
+                "HTTP 500 for POST" in entry and "/dataItems/" in entry
+                for entry in logs.output
+            )
+        )
         self.assertEqual(
             (server_calls, server_waits),
             (
                 [
-                    (items, False),
                     (items, False),
                     (items[:2], False),
                     (items[:1], False),
                     (items[:1], True),
                     (items[:1], True),
                 ],
-                [call(5), call(5)],
+                [call(5)],
             ),
         )
 
